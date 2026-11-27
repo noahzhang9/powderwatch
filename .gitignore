@@ -3,3 +3,6 @@ dist/
 *.log
 .DS_Store
 .cache/
+# Vite reads these at build time; VITE_SNAPSHOT_ONLY in one would ship a site that never calls Open-Meteo.
+.env
+.env.*

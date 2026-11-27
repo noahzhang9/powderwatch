@@ -67,8 +67,13 @@ function localSnapshot(snapshotOnly: boolean): Plugin {
 }
 
 // Dev/preview servers bind to loopback only.
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   const snapshotOnly = loadEnv(mode, process.cwd(), 'VITE_').VITE_SNAPSHOT_ONLY === '1';
+  // Snapshot-only builds are local only: from the environment or a stray .env file, one would deploy a site that
+  // never goes live and drops Open-Meteo from its CSP. The deploy workflow runs on GitHub Actions.
+  if (snapshotOnly && command === 'build' && process.env.GITHUB_ACTIONS === 'true') {
+    throw new Error('VITE_SNAPSHOT_ONLY=1 is for local builds only (npm run build:local); refusing to build it on GitHub Actions');
+  }
   return {
     base: './',
     plugins: [react(), tailwindcss(), cspMeta(snapshotOnly), localSnapshot(snapshotOnly)],

@@ -189,6 +189,12 @@ jobs:
       - run: npm ci --registry=https://registry.npmjs.org
       - run: npm test
       - run: npm run build
+      # The deployed site must be able to go live: a snapshot-only build (VITE_SNAPSHOT_ONLY) drops Open-Meteo from
+      # the CSP and never calls it. vite.config.ts refuses that build here; this checks the result as well.
+      - name: Check the built CSP allows Open-Meteo
+        run: |
+          grep -Eq 'http-equiv="Content-Security-Policy" content="[^"]*connect-src [^"]*https://api\.open-meteo\.com' dist/index.html \
+            || { echo "::error::dist/index.html's CSP doesn't allow api.open-meteo.com (a snapshot-only build?)"; exit 1; }
       # Writes dist/data/fc/ (never committed). A failed or partial snapshot must not block the
       # deploy: the site fetches anything missing from Open-Meteo directly.
       - name: Snapshot forecasts

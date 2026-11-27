@@ -90,7 +90,7 @@ The dashboard's 7-day ensemble median reads the Forecast tab's mid ensembles wit
 
 **Local servers bind to 127.0.0.1 only** (`vite.config.ts`, `package.json`). Never `0.0.0.0` or `--host` without an address.
 
-**Snapshot-only builds are local only.** `VITE_SNAPSHOT_ONLY=1` makes the client use snapshot copies of any age and never call Open-Meteo, drops the Open-Meteo hosts from `connect-src`, and turns on the `local-snapshot` build plugin that copies `.cache/fc/` into `dist/`. Never set it in the workflow; the production build must keep going live for anything missing or stale.
+**Snapshot-only builds are local only.** `VITE_SNAPSHOT_ONLY=1` makes the client use snapshot copies of any age and never call Open-Meteo, drops the Open-Meteo hosts from `connect-src`, and turns on the `local-snapshot` build plugin that copies `.cache/fc/` into `dist/`. Never set it in the workflow; the production build must keep going live for anything missing or stale. `vite.config.ts` refuses to build with it on GitHub Actions, the build job checks that `dist/index.html`'s CSP allows `api.open-meteo.com`, and `.gitignore` keeps `.env*` files (which Vite reads) out of the repository.
 
 **Lockfile.** `package-lock.json` must resolve from `https://registry.npmjs.org/`. If you install through a private npm mirror, rewrite the `resolved` URLs before committing (the integrity hashes are identical), and check that no private host appears in the diff.
 
