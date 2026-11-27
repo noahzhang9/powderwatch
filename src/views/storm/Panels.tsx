@@ -57,11 +57,25 @@ export function Totals({ data, now, ens, fmt, rawSnow, resort, band }: {
   data: BandForecast; now: number; ens?: EnsembleSet; fmt: Fmt; rawSnow: boolean; resort: Resort; band: Band;
 }) {
   const key = rawSnow ? 'omSnowCm' : 'snowCm';
-  // "Since your last visit" compares the physics totals the dashboard also shows, never Open-Meteo's raw 7:1 snowfall.
-  const visitKey = (hours: number) => `${resort.id}:${band.key}:${hours}`;
-  const deltas = useSinceLastVisit(
-    rawSnow ? {} : Object.fromEntries([72, 168].map((h) => [visitKey(h), windowSum(data.blend.time, data.blend.snowCm, now, now + h * 3600)])),
-  );
+  const tiles = WINDOWS.map((w) => {
+    const blendTotal = windowSum(data.blend.time, data.blend[key], now, now + w.hours * 3600);
+    // Models that cover the whole window, with their own totals.
+    const cover = data.models
+      .map((m) => ({ label: m.model.label, v: modelWindow(m, now, w.hours, key) }))
+      .filter((x): x is { label: string; v: number } => isNum(x.v));
+    const only = cover.length === 1 ? cover[0] : null;
+    const ws = ens && !rawSnow ? windowTotals(ens.time, ens.members, now, now + w.hours * 3600) : null;
+    const [p10, p50, p90] = ws ? windowQuantiles(ws, [0.1, 0.5, 0.9]) : [null, null, null];
+    const useEns = w.ensemble && p50 != null;
+    const value = useEns ? p50 : only ? only.v : cover.length ? blendTotal : null;
+    // "Since your last visit" follows the value shown: the ensemble median or the blend (keys the dashboard shares),
+    // never a lone model's total or Open-Meteo's raw 7:1 snowfall.
+    const visitKey = !rawSnow && (w.hours === 72 || w.hours === 168) && (useEns || !only)
+      ? `${resort.id}:${band.key}:${w.hours}${useEns ? ':median' : ''}`
+      : null;
+    return { w, blendTotal, cover, only, p10, p90, useEns, value, visitKey };
+  });
+  const deltas = useSinceLastVisit(Object.fromEntries(tiles.flatMap((t) => (t.visitKey ? [[t.visitKey, t.value]] : []))));
   const wet = data.blend.time
     .map((t, i) => (t > now && t <= now + 72 * 3600 && (data.blend.precip[i] ?? 0) >= 0.3 ? data.blend.snowLevel[i] : null))
     .filter(isNum);
@@ -71,19 +85,10 @@ export function Totals({ data, now, ens, fmt, rawSnow, resort, band }: {
   return (
     // Phones: compact tiles, two to a row with the snow-level tile across both, so the daily chart starts near the first screen.
     <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3 mt-3 sm:mt-4">
-      {WINDOWS.map((w) => {
-        const blendTotal = windowSum(data.blend.time, data.blend[key], now, now + w.hours * 3600);
-        // Models that cover the whole window, with their own totals.
-        const cover = data.models
-          .map((m) => ({ label: m.model.label, v: modelWindow(m, now, w.hours, key) }))
-          .filter((x): x is { label: string; v: number } => isNum(x.v));
+      {tiles.map(({ w, blendTotal, cover, only, p10, p90, useEns, value, visitKey }) => {
         const per = cover.map((x) => x.v);
         const lo = per.length >= 2 ? Math.min(...per) : null;
         const hi = per.length >= 2 ? Math.max(...per) : null;
-        const only = cover.length === 1 ? cover[0] : null;
-        const ws = ens && !rawSnow ? windowTotals(ens.time, ens.members, now, now + w.hours * 3600) : null;
-        const [p10, p50, p90] = ws ? windowQuantiles(ws, [0.1, 0.5, 0.9]) : [null, null, null];
-        const useEns = w.ensemble && p50 != null;
         const range = !cover.length
           ? 'no model reaches this far'
           : only
@@ -92,13 +97,13 @@ export function Totals({ data, now, ens, fmt, rawSnow, resort, band }: {
               ? `all ${per.length} models: none`
               : `${per.length} models: ${fmt.snowRange(lo, hi)}`;
         const outside = blendTotal != null && lo != null && hi != null && (blendTotal < lo - 0.5 || blendTotal > hi + 0.5);
-        const delta = deltas[visitKey(w.hours)] ?? null;
+        const delta = visitKey ? deltas[visitKey] ?? null : null;
         return (
           <Tile
             key={w.label}
             compact="tile"
             label={useEns ? `${w.label} · ensemble median` : only ? `${w.label} · ${only.label}` : w.label}
-            value={fmt.snow(useEns ? p50 : only ? only.v : cover.length ? blendTotal : null)}
+            value={fmt.snow(value)}
             sub={
               <>
                 {useEns ? <>10–90%: {nw(fmt.snowRange(p10, p90))}{cover.length >= 2 && <> · {nw(`blend ${fmt.snow(blendTotal)}`)}</>}</> : range}
