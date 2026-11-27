@@ -52,6 +52,15 @@ describe('forecastMarkdown', () => {
     for (const m of data.models) expect(header).toContain(m.model.label);
   });
 
+  it('leaves out model totals for days a model only partly covers, as the page does', () => {
+    const cols = (date: string) => md.split('\n').find((l) => l.startsWith(`| ${date}`))!.split(' | ');
+    const first = 3; // Date, Blend snow, Ensemble, then one column per model
+    expect(cols('Sat, Nov 28').slice(first, first + data.models.length).every((c) => c !== '–')).toBe(true);
+    // Sunday has 12 of its hours: the blend is shown (flagged partial), the models' 12-hour sums are not.
+    expect(cols('Sun, Nov 29').slice(first, first + data.models.length)).toEqual(data.models.map(() => '–'));
+    expect(cols('Sun, Nov 29')[1]).not.toBe('–');
+  });
+
   it('spells out the flags the chart marks', () => {
     expect(md).toContain('outlier (');
     expect(md).toContain('supplies 70% of the blend');

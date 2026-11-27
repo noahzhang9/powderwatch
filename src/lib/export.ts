@@ -56,6 +56,11 @@ function units(fmt: Fmt) {
 
 const days = (input: ForecastExportInput) => input.data.blendDaily.filter((d) => d.date >= input.today);
 const rowOn = (rows: DailyRow[] | undefined, date: string) => rows?.find((r) => r.date === date);
+/** A model's (or NBM's) day only when it covers the whole day, as the Forecast tab's table and chart show it. */
+const fullRowOn = (rows: DailyRow[] | undefined, date: string) => {
+  const r = rowOn(rows, date);
+  return r && r.hours >= FULL_DAY_H ? r : undefined;
+};
 
 /** Plain-language flags for one day, the ones the Forecast tab marks on its chart. */
 function dayFlags(input: ForecastExportInput, d: DailyRow): string[] {
@@ -128,8 +133,8 @@ export function forecastMarkdown(input: ForecastExportInput): string {
       dateLabel(d.date),
       cell(u.snow(d.snowCm)),
       ensCell,
-      ...models.map((m) => cell(u.snow(rowOn(data.daily[m.model.id], d.date)?.snowCm))),
-      ...(nbm ? [cell(u.snow(rowOn(nbm, d.date)?.snowCm))] : []),
+      ...models.map((m) => cell(u.snow(fullRowOn(data.daily[m.model.id], d.date)?.snowCm))),
+      ...(nbm ? [cell(u.snow(fullRowOn(nbm, d.date)?.snowCm))] : []),
       cell(u.water(d.rainMm)),
       range(u.elev(d.snowLevelMin), u.elev(d.snowLevelMax)),
       range(u.elev(d.fzlMin), u.elev(d.fzlMax)),
@@ -162,7 +167,7 @@ export function forecastMarkdown(input: ForecastExportInput): string {
   out.push('## How to read this');
   out.push('');
   out.push(`- **Snowfall** is PowderWatch's own calculation, the same for every model: each hour's precipitation is split into rain and snow from the model's temperature and humidity at ${fmt.elev(band.elevation)}, and snow is converted with a temperature-dependent snow-to-liquid ratio. It is not the providers' own snowfall field.`);
-  out.push(`- **Blend** is the mean of the models with every forecast centre (${centresOf(models.map((m) => m.model.id)).join(', ')}) weighted equally, split among its models. **Centres** is how many centres had a full day of data; fewer than ${LOW_CENTRES} means low confidence.`);
+  out.push(`- **Blend** is the mean of the models with every forecast centre (${centresOf(models.map((m) => m.model.id)).join(', ')}) weighted equally, split among its models. **Centres** is how many centres had a full day of data; fewer than ${LOW_CENTRES} means low confidence. A model's column shows – where its forecast covers less than ${FULL_DAY_H} h of the day.`);
   out.push('- **Ensemble 10/50/90%** are percentiles of the ensemble members\' daily snowfall (model spread, not a calibrated probability). The same goes for every "chance" above.');
   out.push('- **Snow level** is the blend\'s snow level while precipitating (where snow turns to rain); **freezing level** is the 0 °C height. Ranges are the day\'s minimum–maximum.');
   out.push('- **Outlier** days rest on one model: one centre supplies over half of the blend, or the blend is above 90% of ensemble members. **Split** days have ensemble members clustered at both little and a lot.');
@@ -223,7 +228,10 @@ export function forecastDailyCsv(input: ForecastExportInput): string {
       add(d.date, 'ensemble', 'split', dist.split ? 1 : 0, 'flag');
     }
     const nbm = rowOn(input.nbm?.daily, d.date);
-    if (nbm) add(d.date, `${NBM.label} (official guidance)`, 'snow', u.snow(nbm.snowCm), fmt.snowUnit);
+    if (nbm) {
+      add(d.date, `${NBM.label} (official guidance)`, 'snow', u.snow(nbm.snowCm), fmt.snowUnit);
+      add(d.date, `${NBM.label} (official guidance)`, 'hours_with_data', nbm.hours, 'h');
+    }
   }
   const exported = new Date(input.nowS * 1000).toISOString().slice(0, 16) + 'Z';
   const header = [
