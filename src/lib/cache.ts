@@ -182,6 +182,8 @@ export const WPC_FILE_RE = /^wpc-[0-9a-f]{10}\.json$/;
 const MANIFEST_RELOAD_MS = 60 * 60 * 1000;
 /** After a failed manifest read (network error, HTTP error other than 404), how soon to try again. */
 export const MANIFEST_RETRY_MS = 30 * 1000;
+/** How often an overdue manifest (older than one snapshot interval) may be re-read early, looking for the next one. */
+export const MANIFEST_RECHECK_MS = 5 * 60 * 1000;
 
 export interface SnapshotEntry {
   file: string;
@@ -324,7 +326,23 @@ function loadManifest(): Promise<LoadedManifest | null> {
   return manifest.data;
 }
 
-const snapshotEntries = async () => (await loadManifest())?.entries ?? null;
+/**
+ * The manifest again, re-read before its hourly reload when `seen` has probably been replaced by a newer deploy:
+ * a file it names is gone (at most every MANIFEST_RETRY_MS), or it is older than one snapshot interval, so the
+ * next one is due (at most every MANIFEST_RECHECK_MS). Otherwise an open tab would go live for up to an hour after
+ * each deploy. Returns `seen` when there's no reason to re-read it yet.
+ */
+async function newerManifest(seen: LoadedManifest, fileGone: boolean): Promise<LoadedManifest | null> {
+  const cur = manifest;
+  if (!cur) return seen;
+  const data = await cur.data;
+  if (data !== seen) return data; // another request has re-read it already
+  const sinceLoad = Date.now() - cur.loadedAt;
+  const overdue = seen.generatedAt != null && Date.now() / 1000 - seen.generatedAt > SNAPSHOT_INTERVAL_H * 3600;
+  if (!((fileGone && sinceLoad >= MANIFEST_RETRY_MS) || (overdue && sinceLoad >= MANIFEST_RECHECK_MS))) return seen;
+  if (manifest === cur) manifest = null;
+  return loadManifest();
+}
 
 /** When the deployed snapshot was taken and how many requests it holds (null: no snapshot). */
 export async function snapshotInfo(): Promise<{ generatedAt: number | null; entries: number } | null> {
@@ -378,7 +396,8 @@ async function fetchLive<T>(url: string): Promise<T> {
  * Fetch JSON with caching. `ttlSec = Infinity` caches forever.
  *
  * Order: a cached copy within `ttlSec` → a fresh snapshot copy (or a cached
- * copy at least as new) → Open-Meteo → on failure, the newest older copy
+ * copy at least as new; looked up again in a re-read manifest when this tab's
+ * looks replaced, see `newerManifest`) → Open-Meteo → on failure, the newest older copy
  * (stale snapshot or stale cache), so a rate limit never empties a chart
  * that has any data to show.
  *
@@ -406,9 +425,10 @@ export async function cachedJson<T>(url: string, ttlSec: number, priority: Prior
     };
     if (stored && now - stored.t < ttlSec) return keep(stored);
 
-    const snap = (await snapshotEntries())?.get(url);
-    // A cached copy at least as new as the snapshot's makes the snapshot redundant.
-    const storedCovers = stored != null && snap != null && stored.t >= snap.fetchedAt;
+    const snapshotOnly = isSnapshotOnly();
+    let loaded = await loadManifest();
+    let snap = loaded?.entries.get(url);
+    let storedCovers = false;
     let snapTried = false;
     // A fresh copy is read in a slot, so on-screen data still loads first. A fallback read
     // after a failed live request is not: it must not queue behind other requests' backoff.
@@ -418,13 +438,30 @@ export async function cachedJson<T>(url: string, ttlSec: number, priority: Prior
       const data = await (queued ? withSlot(priority, read) : read());
       return keep({ t: snap!.fetchedAt, data });
     };
-    const snapshotOnly = isSnapshotOnly();
-    if (snapshotUse(snap, now, snapshotOnly) === 'snapshot') {
-      if (storedCovers) return keep(stored);
+    /** The fresh snapshot copy, if there is one; `gone` when the manifest names a file the site no longer has. */
+    const fromSnapshot = async (): Promise<{ hit: true; data: T } | { hit: false; gone: boolean }> => {
+      // A cached copy at least as new as the snapshot's makes the snapshot redundant.
+      storedCovers = stored != null && snap != null && stored.t >= snap.fetchedAt;
+      if (snapshotUse(snap, now, snapshotOnly) !== 'snapshot') return { hit: false, gone: false };
+      if (storedCovers) return { hit: true, data: keep(stored!) };
       try {
-        return await readSnapshot(true);
-      } catch {
-        /* snapshot file missing: go live */
+        return { hit: true, data: await readSnapshot(true) };
+      } catch (err) {
+        return { hit: false, gone: err instanceof HttpError && err.status === 404 };
+      }
+    };
+    let got = await fromSnapshot();
+    if (got.hit) return got.data;
+    // This tab's manifest may be outdated (a newer deploy removed its files, or a newer snapshot is out):
+    // look once more in the current one before going live.
+    if (!snapshotOnly && loaded) {
+      const newer = await newerManifest(loaded, got.gone);
+      if (newer !== loaded) {
+        loaded = newer;
+        snap = newer?.entries.get(url);
+        snapTried = false;
+        got = await fromSnapshot();
+        if (got.hit) return got.data;
       }
     }
     if (snapshotOnly) {

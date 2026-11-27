@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  MANIFEST_RETRY_MS, NOT_IN_SNAPSHOT, NoFreshCopyError, NotInSnapshotError, SNAPSHOT_INTERVAL_H, SNAPSHOT_MAX_AGE_S, SNAPSHOT_OVERDUE_S,
+  MANIFEST_RECHECK_MS, MANIFEST_RETRY_MS, NOT_IN_SNAPSHOT, NoFreshCopyError, NotInSnapshotError, SNAPSHOT_INTERVAL_H, SNAPSHOT_MAX_AGE_S, SNAPSHOT_OVERDUE_S,
   cachedJson, clearCache, snapshotAge,
   isSnapshotOnly, manifestGeneratedAt, parseManifest, snapshotInfo, snapshotIsFresh, snapshotUse, type SnapshotEntry,
 } from './cache';
@@ -182,6 +182,42 @@ describe('cachedJson with a forecast snapshot', () => {
   it('goes live when a fresh entry points at a missing file', async () => {
     serve({ manifest: manifest({ [A]: { file: FILE_A, fetchedAt: NOW_S - 60 } }), files: {} });
     expect(await cachedJson(A, TTL)).toEqual({ live: A });
+  });
+
+  it("re-reads the manifest when a newer deploy has removed a file this tab's copy names", async () => {
+    serve({
+      manifest: manifest({ [A]: { file: FILE_A, fetchedAt: NOW_S - 600 }, [B]: { file: FILE_B, fetchedAt: NOW_S - 600 } }),
+      files: { [FILE_A]: { snap: 'a' }, [FILE_B]: { snap: 'b' } },
+    });
+    expect(await cachedJson(B, TTL)).toEqual({ snap: 'b' });
+    // Ten minutes later the next deploy has replaced the site: FILE_A is gone, A now lives in FILE_B.
+    vi.setSystemTime(NOW + 10 * 60_000);
+    serve({ manifest: { ...manifest({ [A]: { file: FILE_B, fetchedAt: NOW_S + 300 } }), generatedAt: NOW_S + 300 }, files: { [FILE_B]: { snap: 'a2' } } });
+    expect(await cachedJson(A, TTL, 'low', { live: false })).toEqual({ snap: 'a2' });
+    expect(live()).toHaveLength(0);
+    expect(manifestLoads()).toHaveLength(2);
+  });
+
+  it('re-reads an overdue manifest before going live for a stale entry, at most every few minutes', async () => {
+    const gen = NOW_S - (SNAPSHOT_INTERVAL_H - 0.1) * 3600;
+    serve({
+      manifest: { ...manifest({ [A]: { file: FILE_A, fetchedAt: gen }, [B]: { file: FILE_B, fetchedAt: gen } }), generatedAt: gen },
+      files: { [FILE_A]: { snap: 'a' }, [FILE_B]: { snap: 'b' } },
+    });
+    expect(await cachedJson(B, TTL)).toEqual({ snap: 'b' });
+    // 40 min on, before the hourly reload: A's copy is stale and a newer snapshot is out.
+    vi.setSystemTime(NOW + 40 * 60_000);
+    const later = NOW_S + 30 * 60;
+    serve({ manifest: { ...manifest({ [A]: { file: FILE_B, fetchedAt: later } }), generatedAt: later }, files: { [FILE_B]: { snap: 'a2' } } });
+    expect(await cachedJson(A, TTL)).toEqual({ snap: 'a2' });
+    expect(live()).toHaveLength(0);
+    expect(manifestLoads()).toHaveLength(2);
+
+    // A request the snapshot doesn't hold goes live; the manifest isn't overdue, so it isn't re-read for it.
+    const C = 'https://api.open-meteo.com/v1/forecast?latitude=3&models=c';
+    vi.setSystemTime(NOW + 40 * 60_000 + MANIFEST_RECHECK_MS);
+    expect(await cachedJson(C, TTL)).toEqual({ live: C });
+    expect(manifestLoads()).toHaveLength(2);
   });
 
   it('falls back to the stale snapshot copy when Open-Meteo rate-limits', async () => {
