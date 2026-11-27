@@ -122,6 +122,7 @@ export interface NetStatus {
   retryUntil: number | null;
   lastHttpStatus: number | null;
 }
+/** Unix ms until which live calls wait after a 429 or 5xx, so the next one doesn't run into the limit again. */
 let retryUntil: number | null = null;
 let lastHttpStatus: number | null = null;
 const listeners = new Set<() => void>();
@@ -365,31 +366,54 @@ async function fetchSnapshotFile<T>(file: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-async function fetchLive<T>(url: string): Promise<T> {
-  let res = await fetch(url);
-  // Rate limits and server hiccups: retry twice with jittered backoff (~5 s, ~15 s).
+/** Holds new live requests (their first try) for `ms`, or keeps the hold already running if it lasts longer. */
+function backOff(ms: number) {
+  const until = Date.now() + ms;
+  if (retryUntil != null && retryUntil >= until) return;
+  retryUntil = until;
+  notify();
+  setTimeout(() => {
+    if (retryUntil !== until) return;
+    retryUntil = null;
+    notify();
+  }, ms);
+}
+
+async function backoffOver() {
+  while (retryUntil != null && retryUntil > Date.now()) await new Promise((r) => setTimeout(r, retryUntil! - Date.now()));
+}
+
+/** One live try, fetched and read in a slot. A first try waits out any backoff first, holding no slot. */
+async function liveOnce(url: string, priority: Priority, first: boolean) {
+  if (first) await backoffOver();
+  return withSlot(priority, async () => {
+    const res = await fetch(url);
+    return { ok: res.ok, status: res.status, statusText: res.statusText, text: await res.text() };
+  });
+}
+
+async function fetchLive<T>(url: string, priority: Priority): Promise<T> {
+  let res = await liveOnce(url, priority, true);
+  // Rate limits and server hiccups: retry twice with jittered backoff (~5 s, ~15 s). The wait holds no slot, so the
+  // screen's other requests (snapshot reads among them) don't queue behind it; new live requests wait it out.
   for (const waitMs of [5000, 15000]) {
     if (res.ok || !(res.status === 429 || res.status >= 500)) break;
     lastHttpStatus = res.status;
     const wait = waitMs * (0.75 + Math.random() * 0.5);
-    retryUntil = Date.now() + wait;
-    notify();
+    backOff(wait);
     await new Promise((r) => setTimeout(r, wait));
-    retryUntil = null;
-    notify();
-    res = await fetch(url);
+    res = await liveOnce(url, priority, false);
   }
   if (!res.ok) {
     let reason = res.statusText;
     try {
-      const body = await res.json();
-      reason = body.reason ?? reason;
+      reason = (JSON.parse(res.text) as { reason?: string }).reason ?? reason;
     } catch {
       /* non-JSON error body */
     }
     throw new HttpError(res.status, `${res.status}: ${reason}`);
   }
-  return (await res.json()) as T;
+  return JSON.parse(res.text) as T;
 }
 
 /**
@@ -476,7 +500,7 @@ export async function cachedJson<T>(url: string, ttlSec: number, priority: Prior
     }
 
     try {
-      const data = await withSlot(priority, () => fetchLive<T>(url));
+      const data = await fetchLive<T>(url, priority);
       return keep({ t: now, data });
     } catch (err) {
       // Offline or rate-limited: an older copy beats an empty chart.

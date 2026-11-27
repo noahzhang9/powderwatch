@@ -232,6 +232,27 @@ describe('cachedJson with a forecast snapshot', () => {
     expect(live()).toHaveLength(3); // first try + two retries
   });
 
+  it("doesn't hold slots through a rate-limit backoff, and holds new live requests until it ends", async () => {
+    serve({ manifest: manifest({ [A]: { file: FILE_A, fetchedAt: NOW_S - 600 } }), files: { [FILE_A]: { snap: 'a' } }, liveStatus: 429 });
+    const url = (n: number) => `https://api.open-meteo.com/v1/forecast?latitude=${10 + n}`;
+    // Four background requests the snapshot lacks fill every slot, then all back off (each first for 3.75–6.25 s).
+    const background = [1, 2, 3, 4].map((n) => cachedJson(url(n), TTL, 'low').catch(() => null));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(live()).toHaveLength(4);
+    // A snapshot read loads at once,
+    let got: unknown = null;
+    void cachedJson(A, TTL).then((x) => (got = x));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(got).toEqual({ snap: 'a' });
+    // and a new live request waits for the backoff to end rather than running into the limit too.
+    const late = cachedJson(url(5), TTL).catch(() => null);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(live()).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await Promise.all([...background, late]);
+    expect(live()).toHaveLength(15); // each: first try + two retries
+  });
+
   it('still fails when there is no copy anywhere', async () => {
     serve({ liveStatus: 429 });
     const p = cachedJson(A, TTL).catch((e: Error) => e);
