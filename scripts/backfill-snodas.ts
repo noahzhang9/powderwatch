@@ -9,7 +9,7 @@
  *   npm run backfill:snodas -- --dates 2026-11-15,2026-11-16 --out DIR [--compare]
  *   npm run backfill:snodas -- --tar FILE.tar --date 2025-02-15 --compare     # a tar already on disk
  *
- * --skip-existing  skip days public/data/obs/ already has, so a re-run fetches only what is missing
+ * --skip-existing  skip days every point's file in public/data/obs/ already has, so a re-run fetches only what is missing
  * --deadline-min   stop starting new days after this many minutes and write what is done (a re-run resumes)
  * --compare        also read the cells of the SNOTEL stations Morse Lake, Stevens Pass and Olallie Meadows and
  *                  print them beside the measured values (a bias sanity check; nothing is tuned from it)
@@ -88,11 +88,12 @@ async function main() {
   }
   dates = dates!;
 
-  // Days the committed files already have (any point: one file serves them all).
+  // Days every committed file already has. One NSIDC file serves all points, but a point added later (no file yet,
+  // or a file that starts later) still needs the days the others have.
   if (args['skip-existing']) {
     const have = await Promise.all(SNODAS_POINTS.map((p) => readFile(join(OBS, `${p.id}.json`), 'utf-8').then((t) => JSON.parse(t) as StationFile).catch(() => null)));
     const before = dates.length;
-    dates = dates.filter((d) => !have.some((f) => f && valueOn(f, 'depthCm', d) != null));
+    dates = dates.filter((d) => !have.every((f) => f && valueOn(f, 'depthCm', d) != null));
     console.log(`${before - dates.length} of ${before} days already in public/data/obs; ${dates.length} to fetch`);
   }
 
