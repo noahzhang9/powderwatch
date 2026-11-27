@@ -196,6 +196,8 @@ export interface SnapshotManifest {
   entries: Record<string, SnapshotEntry>;
   /** WPC's winter precipitation chances, fetched by the job (never by the browser); absent when that fetch failed. */
   wpc?: SnapshotEntry;
+  /** Set when the same run's station refresh was the weekly full one; read only by the workflow's gate job. */
+  fullRefresh?: true;
 }
 
 /** The manifest's WPC file, if it names a plausible one. */

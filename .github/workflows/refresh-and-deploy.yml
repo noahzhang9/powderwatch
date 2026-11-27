@@ -67,15 +67,17 @@ jobs:
           if [ "$EVENT" = "workflow_dispatch" ] && [ "$(date -u -d "@$now" +%u%H)" = "700" ]; then full=1; fi
           run=1
           # Pushes and ticked full refreshes always run. Otherwise skip when the deployed snapshot is under 2 h
-          # old: the other trigger already ran this slot. A weekly full refresh is skipped only after another
-          # Sunday run (snapshot generated since Sunday 00:00 UTC), so a late Saturday run can't cancel it.
+          # old: the other trigger already ran this slot. A weekly full refresh is skipped only when that
+          # snapshot came from a full refresh too (the manifest's fullRefresh, set by the build job), so a push
+          # or a late Saturday run just before it can't cancel it.
           if [ "$EVENT" != "push" ] && [ "$FULL_INPUT" != "true" ]; then
-            generated=$(curl -fsS -m 20 --retry 2 -H 'Cache-Control: no-cache' "$url" 2>/dev/null \
-              | python3 -I -c 'import json, sys; v = json.load(sys.stdin).get("generatedAt"); print(int(v) if type(v) in (int, float) and v > 0 else "")' 2>/dev/null || true)
+            # "<1 if that run's station refresh was the full one, else 0> <generatedAt, or nothing>"
+            deployed=$(curl -fsS -m 20 --retry 2 -H 'Cache-Control: no-cache' "$url" 2>/dev/null \
+              | python3 -I -c 'import json, sys; d = json.load(sys.stdin); v = d.get("generatedAt"); print(1 if d.get("fullRefresh") is True else 0, int(v) if type(v) in (int, float) and v > 0 else "")' 2>/dev/null || true)
+            read -r was_full generated <<< "$deployed"
             if [ -n "$generated" ]; then
               age=$(( now - generated ))
-              sunday0=$(( now - (now % 86400) - ($(date -u -d "@$now" +%u) % 7) * 86400 ))
-              if [ "$age" -ge 0 ] && [ "$age" -lt 7200 ] && { [ "$full" = 0 ] || [ "$generated" -ge "$sunday0" ]; }; then
+              if [ "$age" -ge 0 ] && [ "$age" -lt 7200 ] && { [ "$full" = 0 ] || [ "$was_full" = 1 ]; }; then
                 run=0
                 echo "deployed snapshot is $(( age / 60 )) min old: skipping this run"
               fi
@@ -194,6 +196,9 @@ jobs:
         continue-on-error: true
         env:
           PW_CONTACT: ${{ github.server_url }}/${{ github.repository }}
+          # Marks the manifest when this run's station refresh was the full one (read by gate). Only after a
+          # committed refresh: a failed refresh skips commit, and the build still runs.
+          FULL_REFRESH: ${{ needs.commit.result == 'success' && needs.gate.outputs.full || '0' }}
         run: npm run snapshot || echo "::warning::forecast snapshot incomplete; the site fetches the missing data live"
       # The snapshot also writes a forecast-verification record (scripts/verification.ts) to .cache/verification/.
       # It is handed to the archive job, never deployed; nothing here can fail the deploy.

@@ -31,6 +31,8 @@ interface Case {
   fullInput?: boolean;
   /** Deployed manifest's generatedAt; undefined: no manifest. */
   generatedAt?: number;
+  /** Whether that run's station refresh was the full one (the manifest's fullRefresh). */
+  fullRefresh?: boolean;
   pingUrl?: string;
 }
 
@@ -38,7 +40,9 @@ function gate(c: Case) {
   const out = join(DIR, `out-${Math.random().toString(36).slice(2)}`);
   writeFileSync(out, '');
   const manifest = join(DIR, `manifest-${Math.random().toString(36).slice(2)}.json`);
-  if (c.generatedAt !== undefined) writeFileSync(manifest, JSON.stringify({ version: 1, generatedAt: c.generatedAt, entries: {} }));
+  if (c.generatedAt !== undefined) {
+    writeFileSync(manifest, JSON.stringify({ version: 1, generatedAt: c.generatedAt, entries: {}, ...(c.fullRefresh ? { fullRefresh: true } : {}) }));
+  }
   const r = spawnSync('bash', ['-e', SCRIPT], {
     encoding: 'utf-8',
     env: {
@@ -79,11 +83,16 @@ describe.skipIf(!usable)('workflow gate (refresh-and-deploy.yml)', () => {
     expect(gate({ event: 'schedule', schedule: SUNDAY, now: SUN_0020 }).full).toBe('1');
   });
 
-  it("lets a late Saturday run not cancel the weekly full refresh, but skips Sunday's second trigger", () => {
+  it("lets no incremental run cancel the weekly full refresh, but skips Sunday's second trigger", () => {
     // Saturday's 20:20 slot ran at 23:30: still fresh at Sunday 00:20, yet no full refresh has run.
     expect(gate({ event: 'schedule', schedule: SUNDAY, now: SUN_0020, generatedAt: SUN_0020 - 50 * 60 })).toMatchObject({ run: '1', full: '1' });
+    // A push deployed at 00:10 Sunday: incremental, so the Sunday schedule and the Sunday-hour dispatch still run in full.
+    expect(gate({ event: 'schedule', schedule: SUNDAY, now: SUN_0020, generatedAt: SUN_0020 - 600 })).toMatchObject({ run: '1', full: '1' });
+    expect(gate({ event: 'workflow_dispatch', now: SUN_0020 + 900, generatedAt: SUN_0020 - 600 })).toMatchObject({ run: '1', full: '1' });
     // The external dispatch already did Sunday's full refresh; GitHub's own schedule fires later.
-    expect(gate({ event: 'schedule', schedule: SUNDAY, now: SUN_0020 + 5400, generatedAt: SUN_0020 + 300 }).run).toBe('0');
+    expect(gate({ event: 'schedule', schedule: SUNDAY, now: SUN_0020 + 5400, generatedAt: SUN_0020 + 300, fullRefresh: true }).run).toBe('0');
+    // A fresh full-refresh snapshot also skips an incremental slot, as any fresh snapshot does.
+    expect(gate({ event: 'schedule', schedule: EVERY_4H, now: TUE_0820, generatedAt: TUE_0820 - 600, fullRefresh: true }).run).toBe('0');
   });
 
   it('pings the dead man\'s switch only from a skipped run', () => {

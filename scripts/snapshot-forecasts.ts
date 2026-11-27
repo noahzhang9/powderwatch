@@ -255,6 +255,8 @@ async function main() {
   const wpc = await wpcRun;
   const wpcFile: WpcFile | null = wpc.file;
   const manifest: SnapshotManifest = { version: 1, generatedAt: nowS, entries };
+  // The workflow's gate skips a weekly full refresh only when the deployed snapshot came from one.
+  if (process.env.FULL_REFRESH === '1') manifest.fullRefresh = true;
   if (wpcFile) {
     const body = JSON.stringify(wpcFile);
     const file = `wpc-${sha(body).slice(0, 10)}.json`;
