@@ -1,6 +1,26 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { addDays } from '../src/lib/time';
-import { datedADayEarly, fromFile, toFile, type Daily } from './obs-file';
+import { datedADayEarly, fromFile, OBS_BOUNDS, setVal, toFile, type Daily } from './obs-file';
+
+describe('setVal', () => {
+  it('drops values outside the commit validator’s bounds instead of storing them', () => {
+    const d: Daily = new Map();
+    setVal(d, '2026-11-20', 'newSnow', 350);
+    setVal(d, '2026-11-20', 'swe', 5001);
+    setVal(d, '2026-11-20', 'depth', 1500);
+    setVal(d, '2026-11-20', 'tavg', -60.5);
+    expect(d.get('2026-11-20')).toEqual({ depth: 1500 });
+  });
+
+  it('uses the same bounds as scripts/validate_obs.py', () => {
+    const py = readFileSync(new URL('./validate_obs.py', import.meta.url), 'utf-8');
+    const m = py.match(/^BOUNDS = (\{.*\})$/m);
+    expect(m).not.toBeNull();
+    const bounds = JSON.parse(m![1].replace(/'/g, '"').replace(/\(/g, '[').replace(/\)/g, ']'));
+    expect(bounds).toEqual({ depthCm: OBS_BOUNDS.depth, sweMm: OBS_BOUNDS.swe, newSnowCm: OBS_BOUNDS.newSnow, tavgC: OBS_BOUNDS.tavg });
+  });
+});
 
 /** Daily SNOTEL values from inches, from `start` on, as scripts/fetch-obs.ts stores them. */
 const daily = (start: string, depthIn: number[], sweIn: number[]): Daily =>

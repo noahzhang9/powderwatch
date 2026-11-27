@@ -8,8 +8,15 @@ import { addDays } from '../src/lib/time';
 
 export type Daily = Map<string, { depth?: number; swe?: number; newSnow?: number; tavg?: number }>;
 
+/**
+ * Each series' plausible range, the same as `BOUNDS` in scripts/validate_obs.py. The commit job rejects the whole
+ * batch over one value outside it, so a single sensor glitch would hold back every station and the deploy: drop it here.
+ */
+export const OBS_BOUNDS = { depth: [0, 1500], swe: [0, 5000], newSnow: [0, 300], tavg: [-60, 50] } as const;
+
 export function setVal(d: Daily, date: string, key: 'depth' | 'swe' | 'newSnow' | 'tavg', v: number | null | undefined) {
-  if (v == null || !Number.isFinite(v)) return;
+  const [lo, hi] = OBS_BOUNDS[key];
+  if (v == null || !Number.isFinite(v) || v < lo || v > hi) return;
   const e = d.get(date) ?? {};
   e[key] = v;
   d.set(date, e);

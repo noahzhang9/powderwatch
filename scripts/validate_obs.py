@@ -28,7 +28,8 @@ DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 STAMP = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z')
 NAME = re.compile(r'[A-Za-z0-9-]+\.json')
 SEASON_DIR = re.compile(r'snodas-20\d\d')
-# Each series' allowed range (lowest, highest). Only depthCm is required.
+# Each series' allowed range (lowest, highest). Only depthCm is required. scripts/obs-file.ts
+# (OBS_BOUNDS) drops values outside it on ingest; obs-file.test.ts keeps the two the same.
 BOUNDS = {'depthCm': (0, 1500), 'sweMm': (0, 5000), 'newSnowCm': (0, 300), 'tavgC': (-60, 50)}
 ALLOWED = {'id', 'updated', 'start', 'depthCm', 'sweMm', 'newSnowCm', 'tavgC', 'lastDepthDate', 'lastSweDate'}
 MAX_BYTES = 2_000_000
