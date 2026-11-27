@@ -72,6 +72,23 @@ export function toFile(st: Pick<StationDef, 'id'>, d: Daily): StationFile {
 }
 
 /** Same readings, ignoring the fetch time (a write that would change only `updated` is skipped). */
+const SERIES = ['depthCm', 'sweMm', 'newSnowCm', 'tavgC'] as const;
+/** A full refresh may lose up to this share of a series' readings (QC revisions), and at most this many. */
+export const FULL_REFRESH_MAX_LOSS = { share: 0.1, readings: 30 };
+
+/**
+ * The series a full refresh would cut by more than FULL_REFRESH_MAX_LOSS of the readings the previous file holds:
+ * a renamed column or a truncated download rather than QC. A full refresh replaces the record, so writing it would
+ * wipe that history; empty when the new file is safe to write.
+ */
+export function shrunkSeries(previous: StationFile, next: StationFile): string[] {
+  const count = (f: StationFile, k: (typeof SERIES)[number]) => (f[k] ?? []).filter((v) => v != null).length;
+  return SERIES.filter((k) => {
+    const lost = count(previous, k) - count(next, k);
+    return lost > FULL_REFRESH_MAX_LOSS.readings && lost > FULL_REFRESH_MAX_LOSS.share * count(previous, k);
+  }).map((k) => `${count(previous, k) - count(next, k)} of ${count(previous, k)} ${k} readings`);
+}
+
 export const sameData = (a: StationFile | null, b: StationFile) => a != null && JSON.stringify({ ...a, updated: '' }) === JSON.stringify({ ...b, updated: '' });
 
 /**

@@ -96,6 +96,7 @@ The dashboard's 7-day ensemble median reads the Forecast tab's mid ensembles wit
 
 **Data sources and licences.**
 - SLF, BC ASWS and NWAC send no CORS headers, and SLF's terms forbid per-user calls. Fetch them only from `scripts/fetch-obs.ts` on the schedule, never from the browser.
+- A full refresh replaces a station's file, so `fetch-obs.ts` keeps the previous one when the new one would drop more than 10% (and 30) of a series' readings (`shrunkSeries` in `scripts/obs-file.ts`): a renamed column or a truncated download, not QC.
 - NWAC has no public API or licence: links only.
 - NOAA NBM comes through Open-Meteo (`ncep_nbm_conus`, CONUS only, about 11 days, hourly runs), so it needs no new browser host. The snapshot holds it at mid for the `officialGuidance` resorts; other bands are fetched live when the toggle is on.
 - NOAA/NWS WPC's winter chances are fetched **only by the scheduled job** (`scripts/fetch-wpc.ts`, from the snapshot run): ArcGIS point queries at each US resort's mid band, written as one content-addressed `data/fc/wpc-<hash>.json` named by the manifest's `wpc` entry. The browser reads that same-origin file and nothing else (no live fallback), so the CSP needs no NOAA host and visits make no NOAA calls. A failed query is an unknown cell, never "under 10%"; if nothing usable came back, no file is written and the site says so. The browser validates the file (`parseWpcFile`) like any untrusted input.

@@ -37,7 +37,7 @@ import { SNAPSHOT_INTERVAL_H } from '../src/lib/cache';
 import type { StationFile } from '../src/lib/obs';
 import { addDays, todayIn } from '../src/lib/time';
 import { jmaDailyUrl, jmaPlan, mergeJmaMonths, parseJmaDaily, parseJmaSourceId, type JmaPage } from './jma';
-import { datedADayEarly, fromFile, sameData, setVal, toFile, type Daily } from './obs-file';
+import { datedADayEarly, fromFile, sameData, setVal, shrunkSeries, toFile, type Daily } from './obs-file';
 import { fetchSnodasDay } from './snodas';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -418,6 +418,10 @@ async function main() {
       const daily = since && previous ? fromFile(previous) : new Map() as Daily;
       for (const [date, v] of fetched) daily.set(date, { ...daily.get(date), ...v });
       const file = toFile(st, daily);
+      // A full fetch replaces the record: a renamed column (SLF HS, MeteoSwiss hto000d0) or a truncated download
+      // would wipe years of history, and the validator can't tell. Keep the previous file instead.
+      const shrunk = !since && previous ? shrunkSeries(previous, file) : [];
+      if (shrunk.length) throw new Error(`full fetch would drop ${shrunk.join(', ')}`);
       // Skip the write (and so the commit) when only the fetch timestamp would change.
       const unchanged = sameData(previous, file);
       if (!unchanged) await writeFile(path, JSON.stringify(file));

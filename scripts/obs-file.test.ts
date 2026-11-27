@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { addDays } from '../src/lib/time';
-import { datedADayEarly, fromFile, OBS_BOUNDS, setVal, toFile, type Daily } from './obs-file';
+import { datedADayEarly, fromFile, OBS_BOUNDS, setVal, shrunkSeries, toFile, type Daily } from './obs-file';
 
 describe('setVal', () => {
   it('drops values outside the commit validator’s bounds instead of storing them', () => {
@@ -37,6 +37,27 @@ describe('station files', () => {
     expect(f.tavgC).toEqual([-3.3, null]);
     expect(Object.keys(f)).toEqual(['id', 'updated', 'start', 'depthCm', 'sweMm', 'newSnowCm', 'tavgC', 'lastDepthDate', 'lastSweDate']);
     expect(fromFile(f).get('2026-11-18')).toMatchObject({ tavg: -3.3 });
+  });
+});
+
+describe('shrunkSeries', () => {
+  // Two seasons of daily depth and new snow, as an SLF file holds them.
+  const history = (n: number, newSnow: boolean): Daily =>
+    new Map(Array.from({ length: n }, (_, i) => [addDays('2024-10-01', i), { depth: 50 + (i % 30), ...(newSnow ? { newSnow: i % 3 } : {}) }]));
+  const prev = toFile({ id: 'slf-x' }, history(400, true));
+
+  it('accepts a full fetch that keeps the record (or revises a few readings)', () => {
+    expect(shrunkSeries(prev, toFile({ id: 'slf-x' }, history(400, true)))).toEqual([]);
+    expect(shrunkSeries(prev, toFile({ id: 'slf-x' }, history(380, true)))).toEqual([]);
+  });
+
+  it('flags a fetch that would drop much of a series: a renamed column or a truncated history', () => {
+    // SLF renamed HS: only the 7-day API values are left, for both series.
+    expect(shrunkSeries(prev, toFile({ id: 'slf-x' }, new Map([...history(400, true)].slice(-7))))).toEqual([
+      '393 of 400 depthCm readings', '393 of 400 newSnowCm readings',
+    ]);
+    // MeteoSwiss renamed hns000d0: depth is all there, new snow gone.
+    expect(shrunkSeries(prev, toFile({ id: 'slf-x' }, history(400, false)))).toEqual(['400 of 400 newSnowCm readings']);
   });
 });
 
