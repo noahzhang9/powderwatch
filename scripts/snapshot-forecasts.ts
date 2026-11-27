@@ -144,7 +144,9 @@ async function get(url: string): Promise<Result> {
     } catch (err) {
       error = (err as Error).message;
     }
-    if (attempt < RETRIES && Date.now() - t0 + wait < DEADLINE_MS) await sleep(wait);
+    // No retry that can't first wait out its backoff before the deadline: retrying at once would go straight back into the 429.
+    if (attempt === RETRIES || Date.now() - t0 + wait >= DEADLINE_MS) break;
+    await sleep(wait);
   }
   return { ok: false, attempts, error };
 }
