@@ -19,7 +19,7 @@ import { useNarrow } from '../hooks/useNarrow';
 import { midBand } from '../lib/requests';
 import { Delta } from './storm/Panels';
 import { LOW_CENTRES } from './storm/Daily';
-import { addDays, dayLabel, daysBetween, localMidnightUnix, nowUnix, shortDate, todayIn, weekday } from '../lib/time';
+import { addDays, dayLabel, daysBetween, isIsoDate, localMidnightUnix, nowUnix, shortDate, todayIn, weekday } from '../lib/time';
 
 export function Dashboard() {
   const trips = useTrips();
@@ -328,8 +328,6 @@ interface Trip {
   end: string;
 }
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-
 /** Saved trips come from storage another page could have written: keep only well-formed entries. */
 function isTrip(t: unknown): t is Trip {
   if (!t || typeof t !== 'object') return false;
@@ -338,8 +336,9 @@ function isTrip(t: unknown): t is Trip {
     typeof x.id === 'string' && x.id.length <= 64 &&
     typeof x.resortId === 'string' && resortById(x.resortId) != null &&
     typeof x.name === 'string' && x.name.length <= 60 &&
-    typeof x.start === 'string' && ISO_DATE.test(x.start) &&
-    typeof x.end === 'string' && ISO_DATE.test(x.end) && x.end >= x.start
+    // Real dates only: an impossible one (2026-13-01) would make addDays throw and take the dashboard down.
+    typeof x.start === 'string' && isIsoDate(x.start) &&
+    typeof x.end === 'string' && isIsoDate(x.end) && x.end >= x.start
   );
 }
 

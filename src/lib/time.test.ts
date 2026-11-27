@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { localMidnightUnix, localParts, runHour, runLabel, zoneName } from './time';
+import { isIsoDate, localMidnightUnix, localParts, runHour, runLabel, zoneName } from './time';
 
 describe('time', () => {
+  it('accepts only real calendar dates', () => {
+    expect(isIsoDate('2026-02-28')).toBe(true);
+    expect(isIsoDate('2028-02-29')).toBe(true);
+    for (const bad of ['2026-13-01', '2026-02-31', '2026-02-29', '2026-00-10', '2026-1-01', '2026-01-01T00:00', '']) expect(isIsoDate(bad)).toBe(false);
+  });
   it('finds local midnight', () => {
     expect(localMidnightUnix('2026-11-20', 'America/Los_Angeles')).toBe(Date.parse('2026-11-20T08:00:00Z') / 1000);
     expect(localMidnightUnix('2026-07-01', 'Europe/Zurich')).toBe(Date.parse('2026-06-30T22:00:00Z') / 1000);

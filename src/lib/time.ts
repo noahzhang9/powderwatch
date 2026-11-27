@@ -22,6 +22,13 @@ export function localParts(unix: number, tz: string): { date: string; hour: numb
 
 export const localDate = (unix: number, tz: string) => localParts(unix, tz).date;
 
+/** A real calendar date in `YYYY-MM-DD` form (not 2026-13-01 or 2026-02-31), safe to pass to `addDays`. */
+export function isIsoDate(s: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === s;
+}
+
 /** Add days to an ISO date string (calendar arithmetic, timezone-free). */
 export function addDays(iso: string, days: number): string {
   const d = new Date(`${iso}T00:00:00Z`);
