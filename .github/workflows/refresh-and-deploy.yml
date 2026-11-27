@@ -148,24 +148,33 @@ jobs:
       contents: write # push refreshed data; this job runs no npm code
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main # main as it is now (a backfill may have landed since this run started), not the trigger's copy
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: obs
           path: ${{ runner.temp }}/incoming
       # Names, shape, finite bounded numbers; SNODAS files are merged day by day with main's copy, so a refresh
       # that read them before a backfill commit landed can't drop the backfilled history.
-      - name: Validate incoming files and re-serialise them (never copy raw bytes)
-        run: python3 -I scripts/validate_obs.py "$RUNNER_TEMP/incoming" public/data/obs
-      - name: Commit if any reading changed
+      - name: Validate, merge and commit if any reading changed (never copy raw bytes)
         run: |
-          if [ -n "$(git status --porcelain public/data/obs)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp scripts/validate_obs.py "$RUNNER_TEMP/validate_obs.py" # a retry resets the tree
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Another commit (a SNODAS backfill, a push) may land in between: then start again from the new main and
+          # validate again, so the SNODAS files are merged with its copies rather than rebased over them.
+          for attempt in 1 2 3; do
+            python3 -I "$RUNNER_TEMP/validate_obs.py" "$RUNNER_TEMP/incoming" public/data/obs || exit 1
+            if [ -z "$(git status --porcelain public/data/obs)" ]; then echo "no reading changed"; exit 0; fi
             git add public/data/obs
-            git commit -m "chore(data): Refresh station observations"
-            git pull --rebase origin main
-            git push origin HEAD:main
-          fi
+            git commit -q -m "chore(data): Refresh station observations"
+            if git push origin HEAD:main; then exit 0; fi
+            git fetch origin main
+            git reset --hard origin/main
+            sleep $(( attempt * 10 ))
+          done
+          echo "::error::could not push after 3 attempts; re-run this job"
+          exit 1
 
   build:
     needs: [gate, commit]
