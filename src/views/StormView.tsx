@@ -14,7 +14,7 @@ import { useFmt, usePrefs, type Fmt } from '../lib/prefs';
 import { isNum, rangeAcross, type Series } from '../lib/stats';
 import { dayLabel, localDate, localHourLabel, nowUnix, todayIn } from '../lib/time';
 import { RecentSection } from './RecentSection';
-import { DailyLegend, DailySnowChart, PhaseGustStrip, RainStrip, drivenSummary, nbmSnowOn } from './storm/Daily';
+import { DailyLegend, DailySnowChart, PhaseGustStrip, RainStrip, clickVerb, drivenSummary, nbmSnowOn } from './storm/Daily';
 import { Chances, RunChangeSummary, RunChangeTable, RunsRow, Totals, WpcChances, useRunChange } from './storm/Panels';
 import { ExportMenu } from './storm/Export';
 import { DayBreakdown } from './storm/DayBreakdown';
@@ -172,6 +172,17 @@ export function StormView({ resort }: { resort: Resort }) {
                 <RainStrip days={days} fmt={fmt} />
                 <PhaseGustStrip days={days} phases={phases} resort={resort} fmt={fmt} narrow={narrow} />
                 <DailyLegend fmt={fmt} nbm={nbmData} tz={resort.tz} />
+                {/* Where the breakdown opens, a quiet pointer to it: the chart's columns don't look clickable on their own, least of all on phones. */}
+                {!openDay && days.length > 0 && (
+                  <button
+                    type="button"
+                    className="mt-3 w-full rounded-lg border border-dashed border-line px-3 py-2 text-left text-xs text-ink-2 hover:border-ink-3 hover:text-ink"
+                    onClick={() => toggleDay(days[0].date)}
+                  >
+                    <span className="font-semibold text-ink">3-hour breakdown</span> · {clickVerb()} a day&rsquo;s bar or date above, or open{' '}
+                    {days[0].date === today ? 'today' : dayLabel(days[0].date)} ›
+                  </button>
+                )}
                 {openDay && (
                   <DayBreakdown
                     date={openDay} dates={dayDates} data={data} ens={ens.data} visible={visible} resort={resort} band={band}

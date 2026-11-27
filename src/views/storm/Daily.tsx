@@ -72,6 +72,9 @@ export function nbmSnowOn(nbm: NbmForecast | null | undefined, date: string): nu
   return r && r.hours >= 20 ? r.snowCm : null;
 }
 
+/** "Tap" on touch screens (no hover), "Click" otherwise: for hints about opening a day's breakdown. */
+export const clickVerb = () => (typeof window !== 'undefined' && window.matchMedia?.('(hover: none)').matches ? 'Tap' : 'Click');
+
 export function DailySnowChart(ctx: DailyContext) {
   const { data, days, dists, driven, centres, visible, fmt, narrow, rawSnow, today, nbm, onDayClick, selected } = ctx;
   const key = rawSnow ? 'omSnowCm' : 'snowCm';
@@ -99,10 +102,11 @@ export function DailySnowChart(ctx: DailyContext) {
               const d = days.find((x) => x.date === date);
               const v = d?.[key];
               const name = date === today ? 'Today' : narrow ? dayLabel(date).split(' ')[0].slice(0, 2) : dayLabel(date);
-              return `{d|${name}}\n{${v != null && v >= 0.5 ? 'v' : 'z'}|${snowText(fmt, v, narrow)}}${notes(date).map((n) => `\n{s|${n}}`).join('')}`;
+              return `{${date === selected ? 'ds' : 'd'}|${name}}\n{${v != null && v >= 0.5 ? 'v' : 'z'}|${snowText(fmt, v, narrow)}}${notes(date).map((n) => `\n{s|${n}}`).join('')}`;
             },
             rich: {
               d: { color: p.ink3, fontSize: 11, lineHeight: 15 },
+              ds: { color: p.ink1, fontSize: 11, lineHeight: 15, fontWeight: 700 }, // the day whose breakdown is open
               v: { color: p.ink1, fontSize: narrow ? 11 : 12, fontWeight: 600, lineHeight: 16 },
               z: { color: p.ink3, fontSize: 11, lineHeight: 16 },
               s: { color: p.ink2, fontSize: 10, lineHeight: 13, fontStyle: 'italic' },
@@ -112,6 +116,8 @@ export function DailySnowChart(ctx: DailyContext) {
         yAxis: { ...(base.yAxis as object), type: 'value', name: fmt.snowUnit, nameTextStyle: { color: p.ink3 } },
         tooltip: {
           ...(base.tooltip as object),
+          // A clickable chart shades the whole day under the pointer: the column, not just the bar, opens the breakdown.
+          ...(onDayClick ? { axisPointer: { type: 'shadow', shadowStyle: { color: alpha(p.ink3, 0.12) } } } : {}),
           formatter: (params: { seriesName: string; value: number | null | { value: number }; color: string; dataIndex: number }[]) => {
             const i = params[0]?.dataIndex ?? 0;
             const d = days[i];
@@ -142,7 +148,9 @@ export function DailySnowChart(ctx: DailyContext) {
               tipRow(p.ink3, 'snow level (blend)', fmt.elevRange(d.snowLevelMin, d.snowLevelMax), p),
               tipRow(p.ink3, 'forecast centres', String(centres.get(d.date) ?? 0), p),
             ];
-            return tipHeader(longDay(d.date), p) + lines.join('');
+            const action = !onDayClick ? '' : d.date === selected ? `${clickVerb()} again to close its 3-hour breakdown` : `${clickVerb()} for its 3-hour breakdown`;
+            return tipHeader(longDay(d.date), p) + lines.join('') +
+              (action ? `<div style="color:${p.ink3};margin-top:6px;font-size:11px">${action} ›</div>` : '');
           },
         },
         series: [
