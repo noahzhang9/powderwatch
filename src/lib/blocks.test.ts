@@ -57,6 +57,19 @@ describe('dayBlocks', () => {
     expect(dayBlocks(dry, '2026-11-27', TZ, band.elevation).some((x) => x.models.some((m) => m.coarse))).toBe(false);
   });
 
+  it("flags a coarse model's spread steps also where local blocks don't line up with them (UTC−8)", () => {
+    const start = localMidnightUnix('2026-11-27', TZ);
+    // Hour-ending stamp start + (i + 1) h lies in the UTC step (n·k h, (n + 1)·k h] with n = ⌊(stamp − 1 h) / k h⌋.
+    const stepOf = (i: number, k: number) => Math.floor((start + i * 3600) / (k * 3600));
+    const spread = (k: number) => (i: number) => (0.6 * (1 + (stepOf(i, k) % 4))) / k; // a different amount each step, ≥ 0.1 mm/h
+    const varying = (i: number) => 0.4 + (i % 5) * 0.1;
+    for (const k of [3, 6]) {
+      const blocks = dayBlocks(forecast('2026-11-27', 48, spread(k), varying), '2026-11-27', TZ, band.elevation);
+      expect(blocks.map((x) => x.models.find((m) => m.id === A)?.coarse)).toEqual(blocks.map(() => true));
+      expect(blocks.some((x) => x.models.find((m) => m.id === B)?.coarse)).toBe(false);
+    }
+  });
+
   it('gives a partial block no total, and handles a 25-hour day', () => {
     const short = forecast('2026-11-27', 10, () => 1, () => 1);
     const blocks = dayBlocks(short, '2026-11-27', TZ, band.elevation);

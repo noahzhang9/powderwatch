@@ -6,9 +6,11 @@
  * (the forecast's first or last hours) has no total.
  *
  * Open-Meteo spreads a coarser model's precipitation (3- or 6-hourly output: e.g. ECMWF AIFS, IFS beyond
- * about 6 days, JMA GSM) evenly over the hours it covers, so block sums stay right but the timing within
- * that model's step is unknown. Such a model is marked `coarse` in a block whose hours all carry the same
- * non-zero amount.
+ * about 6 days, JMA GSM) evenly over the hours of each step, and the steps start on UTC multiples of 3 or
+ * 6 hours. Where local blocks don't line up with them (any UTC offset that isn't a multiple of 3), a block
+ * takes an even share of a step that straddles it. Either way the timing within the step is unknown, so a
+ * model is marked `coarse` in a block that holds any hour of such a step: a whole UTC-aligned step whose
+ * hours all carry the same non-zero amount.
  */
 import type { BandForecast } from '../hooks/data';
 import { isNum, type Series } from './stats';
@@ -23,6 +25,8 @@ export const BLOCK_DRY_MM = 0.5;
 const WET_HOUR_MM = 0.3;
 /** Equal hourly amounts above this (mm) mark a model's output in a block as spread from a coarser step. */
 const COARSE_MIN_MM = 0.05;
+/** The output steps Open-Meteo spreads evenly, hours; each starts on a UTC multiple of its length. */
+const COARSE_STEPS_H = [3, 6];
 
 export interface BlockModel {
   id: string;
@@ -54,6 +58,24 @@ export interface Block {
 
 const indicesIn = (time: number[], from: number, to: number) => time.flatMap((t, i) => (t > from && t <= to ? [i] : []));
 
+/**
+ * The hours (indices into `time`) in (from, to] that come from a coarser step spread evenly over its hours:
+ * a whole UTC-aligned 3- or 6-hour step whose hours all carry the same non-zero amount.
+ */
+function spreadHours(time: number[], precip: Series, from: number, to: number): Set<number> {
+  const out = new Set<number>();
+  for (const k of COARSE_STEPS_H) {
+    const step = k * 3600;
+    for (let t0 = Math.floor(from / step) * step; t0 < to; t0 += step) {
+      const idx = indicesIn(time, t0, t0 + step);
+      const v0 = precip[idx[0]];
+      if (idx.length !== k || !isNum(v0) || v0 <= COARSE_MIN_MM) continue;
+      if (idx.every((i) => isNum(precip[i]) && Math.abs((precip[i] as number) - v0) < 1e-9)) for (const i of idx) out.add(i);
+    }
+  }
+  return out;
+}
+
 /** Sum over the block's hours, or null when any hour is missing. */
 function sumAll(s: Series, idx: number[]): number | null {
   if (!idx.length) return null;
@@ -82,7 +104,10 @@ function phaseAt(data: BandForecast, idx: number[], elevation: number): Phase {
   return kinds.size === 1 ? ([...kinds][0] as Phase) : 'mixed';
 }
 
-/** The blocks of one local day (8, or 7/9 on a daylight-saving change), with the band's elevation for the phase. */
+/**
+ * The blocks of one local day, with the band's elevation for the phase: 8, the last one 2 h long on a 23-hour
+ * day, and 9 on a 25-hour day (a last 1-hour block).
+ */
 export function dayBlocks(
   data: BandForecast, date: string, tz: string, elevation: number,
   ens?: { time: number[]; members: MemberSeries[] } | null,
@@ -90,6 +115,7 @@ export function dayBlocks(
   const start = localMidnightUnix(date, tz);
   const next = localMidnightUnix(addDays(date, 1), tz);
   const b = data.blend;
+  const spread = data.models.map((m) => spreadHours(b.time, m.precip, start, next));
   const out: Block[] = [];
   for (let s = start; s < next; s += BLOCK_H * 3600) {
     const e = Math.min(s + BLOCK_H * 3600, next);
@@ -114,11 +140,11 @@ export function dayBlocks(
       snowLevelMax: extreme(b.snowLevel, wetIdx, Math.max),
       gustMax: extreme(b.gust, idx, Math.max),
       phase: phaseAt(data, idx, elevation),
-      models: data.models.map((m) => {
-        const p = idx.map((i) => m.precip[i]);
-        const coarse = idx.length > 1 && p.every((v) => isNum(v) && v > COARSE_MIN_MM && Math.abs(v - (p[0] as number)) < 1e-9);
-        return { id: m.model.id, snowCm: full ? sumAll(m.snowCm, idx) : null, coarse };
-      }),
+      models: data.models.map((m, k) => ({
+        id: m.model.id,
+        snowCm: full ? sumAll(m.snowCm, idx) : null,
+        coarse: idx.some((i) => spread[k].has(i)),
+      })),
       ens: ensQ,
     });
   }
