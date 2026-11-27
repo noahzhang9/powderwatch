@@ -73,6 +73,7 @@ const idbPut = (key: string, value: { t: number; data: unknown }) => inStore<voi
 export async function clearCache(): Promise<void> {
   mem.clear();
   manifest = null;
+  fallbacks.clear();
   await inStore<void>('readwrite', (s) => s.clear(), undefined);
 }
 
@@ -121,6 +122,8 @@ export interface NetStatus {
   /** Unix ms until which a rate-limited request is backing off, if any. */
   retryUntil: number | null;
   lastHttpStatus: number | null;
+  /** When the oldest older copy shown after a failed live request was fetched, unix seconds; null when none is. */
+  fallbackSince: number | null;
 }
 /** Unix ms until which live calls wait after a 429 or 5xx, so the next one doesn't run into the limit again. */
 let retryUntil: number | null = null;
@@ -129,8 +132,16 @@ const listeners = new Set<() => void>();
 function notify() {
   for (const l of listeners) l();
 }
+/** Requests answered with an older copy after a live request failed, by URL: when that copy was fetched. */
+const fallbacks = new Map<string, number>();
+function fallbackShown(url: string, t: number | null) {
+  if (t == null ? !fallbacks.delete(url) : fallbacks.get(url) === t) return;
+  if (t != null) fallbacks.set(url, t);
+  notify();
+}
 export function netStatus(): NetStatus {
-  return { active, queued: queues.high.length + queues.low.length, retryUntil, lastHttpStatus };
+  const fallbackSince = fallbacks.size ? Math.min(...fallbacks.values()) : null;
+  return { active, queued: queues.high.length + queues.low.length, retryUntil, lastHttpStatus, fallbackSince };
 }
 export function subscribeNet(l: () => void): () => void {
   listeners.add(l);
@@ -160,6 +171,8 @@ export const SNAPSHOT_INTERVAL_H = 4;
 export const SNAPSHOT_MAX_AGE_S = (SNAPSHOT_INTERVAL_H + 0.5) * 3600;
 /** A deployed snapshot older than two refresh intervals means scheduled updates have stopped or been dropped. */
 export const SNAPSHOT_OVERDUE_S = 2 * SNAPSHOT_INTERVAL_H * 3600;
+/** After a failed live request, an older copy (stale snapshot or this browser's) is shown only if younger than this. */
+export const FALLBACK_MAX_AGE_S = 48 * 3600;
 
 export interface SnapshotAge {
   ageS: number;
@@ -422,8 +435,9 @@ async function fetchLive<T>(url: string, priority: Priority): Promise<T> {
  * Order: a cached copy within `ttlSec` → a fresh snapshot copy (or a cached
  * copy at least as new; looked up again in a re-read manifest when this tab's
  * looks replaced, see `newerManifest`) → Open-Meteo → on failure, the newest older copy
- * (stale snapshot or stale cache), so a rate limit never empties a chart
- * that has any data to show.
+ * (stale snapshot or stale cache) under FALLBACK_MAX_AGE_S, so a rate limit never
+ * empties a chart that has recent enough data to show; netStatus().fallbackSince
+ * tells the page it is showing one.
  *
  * Snapshot-only builds treat every snapshot copy as fresh and replace the
  * Open-Meteo call with a NotInSnapshotError (after any older cached copy).
@@ -475,7 +489,10 @@ export async function cachedJson<T>(url: string, ttlSec: number, priority: Prior
       }
     };
     let got = await fromSnapshot();
-    if (got.hit) return got.data;
+    if (got.hit) {
+      fallbackShown(url, null);
+      return got.data;
+    }
     // This tab's manifest may be outdated (a newer deploy removed its files, or a newer snapshot is out):
     // look once more in the current one before going live.
     if (!snapshotOnly && loaded) {
@@ -485,7 +502,10 @@ export async function cachedJson<T>(url: string, ttlSec: number, priority: Prior
         snap = newer?.entries.get(url);
         snapTried = false;
         got = await fromSnapshot();
-        if (got.hit) return got.data;
+        if (got.hit) {
+          fallbackShown(url, null);
+          return got.data;
+        }
       }
     }
     if (snapshotOnly) {
@@ -501,17 +521,24 @@ export async function cachedJson<T>(url: string, ttlSec: number, priority: Prior
 
     try {
       const data = await fetchLive<T>(url, priority);
+      fallbackShown(url, null);
       return keep({ t: now, data });
     } catch (err) {
-      // Offline or rate-limited: an older copy beats an empty chart.
-      if (snap && !storedCovers && !snapTried) {
+      // Offline or rate-limited: an older copy beats an empty chart, unless it is too old to be useful, and the page
+      // says it is showing one (netStatus().fallbackSince).
+      if (snap && !storedCovers && !snapTried && now - snap.fetchedAt < FALLBACK_MAX_AGE_S) {
         try {
-          return await readSnapshot(false);
+          const data = await readSnapshot(false);
+          fallbackShown(url, snap.fetchedAt);
+          return data;
         } catch {
           /* fall through to the cached copy */
         }
       }
-      if (stored) return keep(stored);
+      if (stored && now - stored.t < FALLBACK_MAX_AGE_S) {
+        fallbackShown(url, stored.t);
+        return keep(stored);
+      }
       throw err;
     }
   })();

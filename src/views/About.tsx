@@ -1,7 +1,7 @@
 import { ENSEMBLES, MODELS, NBM, centresOf, horizonText } from '../config/models';
 import { RESORTS } from '../config/resorts';
 import { SNODAS_ABOUT, SNODAS_CITATION, SNODAS_DOI, SNODAS_FIRST_SEASON, SNODAS_POINTS, SNODAS_RESORTS, STATIONS } from '../config/stations';
-import { SNAPSHOT_INTERVAL_H, SNAPSHOT_MAX_AGE_S } from '../lib/cache';
+import { FALLBACK_MAX_AGE_S, SNAPSHOT_INTERVAL_H, SNAPSHOT_MAX_AGE_S } from '../lib/cache';
 import { PHASE_TW_HALF_WIDTH, PHASE_TW_MID, SNOW_LEVEL_OFFSET_M, snowToLiquidRatio } from '../lib/physics';
 import { DEFAULT_PARAMS } from '../lib/snowpack';
 import { GAP_FILL_DAYS, MIN_SEASON_COVERAGE, SMOOTH_HALF_DAYS } from '../lib/climatology';
@@ -179,7 +179,8 @@ export function About() {
         </li>
         <li>
           The same job adds each new SNODAS day (NSIDC posts it around 14:00 UTC), so the modelled points lag by up to a day. A snapshot copy is used until it is {SNAPSHOT_MAX_AGE_S / 3600} hours old. Past that, and for what the snapshot leaves out (Run history, base and summit
-          ensembles, some Snowpack stations), the browser asks Open-Meteo directly and caches the answer.
+          ensembles, some Snowpack stations), the browser asks Open-Meteo directly and caches the answer. If Open-Meteo doesn't answer
+          (a rate limit, or offline), a chart shows the newest older copy up to {FALLBACK_MAX_AGE_S / 3600} hours old, and a banner says so.
         </li>
         <li>
           The dashboard's ensembles are the exception: it never asks Open-Meteo for them. Its 7-day figure is the ensemble median from a snapshot (or

@@ -140,9 +140,23 @@ export function UpdateOverdueBanner() {
 let snapshot = netStatus();
 const getSnapshot = () => {
   const n = netStatus();
-  if (n.active !== snapshot.active || n.queued !== snapshot.queued || n.retryUntil !== snapshot.retryUntil) snapshot = n;
+  if (n.active !== snapshot.active || n.queued !== snapshot.queued || n.retryUntil !== snapshot.retryUntil || n.fallbackSince !== snapshot.fallbackSince) snapshot = n;
   return snapshot;
 };
+
+/** Says so while a chart shows an older copy because Open-Meteo didn't answer (rate limit, offline). */
+export function FallbackBanner() {
+  const net = useSyncExternalStore(subscribeNet, getSnapshot);
+  if (net.fallbackSince == null) return null;
+  return (
+    <div className="bg-surface-2 border-b border-line text-xs text-ink-1" role="status" style={{ borderLeft: '3px solid var(--warning)' }}>
+      <div className="max-w-7xl mx-auto px-4 py-1.5">
+        <span aria-hidden className="mr-1.5">⚠️</span>
+        <b>Open-Meteo didn&rsquo;t answer</b> — some charts show an older copy (from {ago(net.fallbackSince)}). Reload to try again.
+      </div>
+    </div>
+  );
+}
 
 /** Loading text that says what it is waiting for (queue, rate-limit backoff). */
 export function Loading({ what }: { what: string }) {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  MANIFEST_RECHECK_MS, MANIFEST_RETRY_MS, NOT_IN_SNAPSHOT, NoFreshCopyError, NotInSnapshotError, SNAPSHOT_INTERVAL_H, SNAPSHOT_MAX_AGE_S, SNAPSHOT_OVERDUE_S,
-  cachedJson, clearCache, snapshotAge,
+  FALLBACK_MAX_AGE_S, MANIFEST_RECHECK_MS, MANIFEST_RETRY_MS, NOT_IN_SNAPSHOT, NoFreshCopyError, NotInSnapshotError, SNAPSHOT_INTERVAL_H, SNAPSHOT_MAX_AGE_S, SNAPSHOT_OVERDUE_S,
+  cachedJson, clearCache, netStatus, snapshotAge,
   isSnapshotOnly, manifestGeneratedAt, parseManifest, snapshotInfo, snapshotIsFresh, snapshotUse, type SnapshotEntry,
 } from './cache';
 
@@ -230,6 +230,27 @@ describe('cachedJson with a forecast snapshot', () => {
     await vi.advanceTimersByTimeAsync(60_000); // the client's own retry backoff
     expect(await p).toEqual({ snap: 'old' });
     expect(live()).toHaveLength(3); // first try + two retries
+    expect(netStatus().fallbackSince).toBe(NOW_S - 6 * 3600); // the page says it shows an older copy
+  });
+
+  it('shows an older copy only while it is under the fallback age, and stops flagging it once live answers', async () => {
+    const site: Site = {}; // no snapshot: this browser's own copy is the only one
+    serve(site);
+    expect(await cachedJson(A, TTL)).toEqual({ live: A });
+    site.liveStatus = 429;
+    const failAt = async (ms: number) => {
+      vi.setSystemTime(NOW + ms);
+      const p = cachedJson(A, TTL).catch((e: Error) => e);
+      await vi.advanceTimersByTimeAsync(60_000);
+      return p;
+    };
+    expect(await failAt(FALLBACK_MAX_AGE_S * 1000 - 3600_000)).toEqual({ live: A });
+    expect(netStatus().fallbackSince).toBe(NOW_S);
+    expect(String(await failAt(FALLBACK_MAX_AGE_S * 1000 + 60_000))).toContain('429'); // too old to show
+    site.liveStatus = 200;
+    vi.setSystemTime(NOW + FALLBACK_MAX_AGE_S * 1000 + 600_000);
+    expect(await cachedJson(A, TTL)).toEqual({ live: A });
+    expect(netStatus().fallbackSince).toBeNull();
   });
 
   it("doesn't hold slots through a rate-limit backoff, and holds new live requests until it ends", async () => {
