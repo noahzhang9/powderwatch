@@ -73,6 +73,11 @@ appears once the last scheduled update is more than 8 hours old.
   - SNOTEL files also carry `tavgC`, the daily mean temperature (AWDB `TAVG`), which sets the snow ratio
     of new snow estimated from SWE (`src/lib/newsnow.ts`). An incremental run adds it for its recent
     window only; older files without it stay valid, and the site then uses 10:1 and says so.
+  - SLF files carry `tavgC` too: the mean of the IMIS station's 30-minute air temperatures
+    (`TA_30MIN_MEAN`) over the local (Europe/Zurich) day, kept when at least 90% of the readings are
+    present. Full refreshes read each station's history CSV (`measurement-data.slf.ch/imis/data/by_station/`);
+    every run reads the last 7 days from the IMIS API. Only verification reads it. The sensors are
+    unheated and unventilated, so sunny days can read warm.
   - SNOTEL and BC files also carry `precipMm`, the gauge's catch in the 24 h ending at the reading that
     opens each date (SNOTEL `PREC`; BC `PC.csv`, the median of the hours within 2 h of 00:00 PST), so a
     forecast's local day D pairs with `precipMm[D + 1]`. Only verification reads it. A negative SNOTEL

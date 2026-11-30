@@ -358,7 +358,7 @@ These remain links.
   - SNOTEL: the midnight (PST) reading that opens the date. `scripts/fetch-obs.ts` asks AWDB for `periodRef=START`; AWDB's default dates the same reading by the day it closes, one day earlier, and station files fetched before `periodRef=START` was added used that default. An incremental refresh that finds a file in the old dating replaces it with the full history rather than merging into it.
   - ECCC: the morning observation.
   - BC: median of the hourly readings for each PST day.
-  - SLF: daily value.
+  - SLF: daily value. Air temperature (verification only): the mean of the 30-minute readings over the local day, kept when at least 90% are present.
   - MeteoSwiss: the 06 UTC reading.
   - NOAA co-op: the 24 h to the observer's reading (08:00 at Paradise, 06:00 at Hyak), dated by the reading.
   - Gauges: the step between SNOTEL's midnight (PST) readings; for BC, between the medians of the hours within 2 h of 00:00 PST.
@@ -500,6 +500,7 @@ GitHub Action backfill-snodas (manual only)
 - **The temperature correction fails its independent check.** SWE gain at the SNOTEL stations, which the fit doesn't use, gets slightly worse where the correction applies: MAE 3.87 → 3.95 mm at Morse Lake and 6.73 → 6.90 mm at Cayuse Pass (Corral Pass 4.21 → 4.12), on cold days with a pack. The forecast already gives those stations too little snow water on cold days (0.64–0.97× the observed gain), and warming turns more of it into rain. Not adopted.
 - **A cap on the snow ratio** (a floor on fresh-snow density, which Hedstrom–Pomeroy, fitted in continental boreal forest, puts at 75 kg/m³ at −5 °C) changes the snow depth but not the rain/snow split, so SWE is unchanged. Capped at 10:1 at the Washington co-op boards, tested on the other season: Paradise's totals go from 1.63 / 1.14× to 1.43 / 1.00× (2025–26 / 2024–25) and its forecast ratio from 10.9 / 11.3 to 9.9 / 9.9 against 8.8 / 9.6 measured; the bias score improves in both seasons (0.388 → 0.329, 0.465 → 0.421), MAE improves 7% and 1%, and the big-day CSI moves 0.532 → 0.549 and 0.308 → 0.284. Hyak is unchanged (its forecast ratio, 7.4, is under the cap). Not adopted: the evidence is one board over two seasons.
 - **Hyak's missing snow** (0.45 / 0.75×) is not explained by temperature: the nearby SNOTEL stations show no warm bias.
+- **In the Alps the cold bias is not an elevation effect.** On wet days the blend's daily mean is 0.2 °C colder than measured at Lac des Vaux (2,550 m) and 1.2 °C colder at Combatzeline (2,203 m), from SLF's unheated, unventilated sensors. An elevation ramp fitted in Washington would warm Lac des Vaux by about 3 °C, so it can't apply everywhere, and Lac des Vaux's excess snow (1.31 / 1.10×) has another cause.
 5. Run the snowpack backtest for BC (3A20P, 3A25P) and for ATT2 using depth-only forcing.
 
 **Phase 5 — Personalization & alerts**

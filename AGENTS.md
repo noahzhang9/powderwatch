@@ -102,7 +102,7 @@ The dashboard's 7-day ensemble median reads the Forecast tab's mid ensembles wit
 **Lockfile.** `package-lock.json` must resolve from `https://registry.npmjs.org/`. If you install through a private npm mirror, rewrite the `resolved` URLs before committing (the integrity hashes are identical), and check that no private host appears in the diff.
 
 **Data sources and licences.**
-- SLF, BC ASWS and NWAC send no CORS headers, and SLF's terms forbid per-user calls. Fetch them only from `scripts/fetch-obs.ts` on the schedule, never from the browser.
+- SLF, BC ASWS and NWAC send no CORS headers, and SLF's terms forbid per-user calls. Fetch them only from `scripts/fetch-obs.ts` on the schedule, never from the browser. That includes SLF's air temperature (`scripts/slf-imis.ts`: the 30-minute IMIS readings averaged over the local day into `tavgC`, used only by verification).
 - A full refresh replaces a station's file, so `fetch-obs.ts` keeps the previous one when the new one would drop more than 10% (and 30) of a series' readings (`shrunkSeries` in `scripts/obs-file.ts`): a renamed column or a truncated download, not QC.
 - NWAC has no public API or licence: links only.
 - NOAA NBM comes through Open-Meteo (`ncep_nbm_conus`, CONUS only, about 11 days, hourly runs), so it needs no new browser host. The snapshot holds it at mid for the `officialGuidance` resorts; other bands are fetched live when the toggle is on.
