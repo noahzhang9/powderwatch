@@ -503,6 +503,86 @@ export function windowPairs(days: ForecastDay[], file: (id: string) => SeriesFil
   return out;
 }
 
+// ---------------------------------------------------------------- snow ratio and phase at boards that melt their snow
+
+/** A snow day for the ratio check: at least this much new snow (cm) and melted water (mm) on the board. */
+export const RATIO_MIN_SNOW_CM = 5;
+export const RATIO_MIN_WATER_MM = 2.5;
+/** A rain day: at least this much water (mm) and no new snow. */
+export const RAIN_DAY_MIN_MM = 5;
+/** On a rain day, forecast snow at or above this (cm) is a false snow call. */
+export const FALSE_SNOW_CM = 2.54;
+
+export interface RatioPhase {
+  dataset: Dataset;
+  station: string;
+  snowDays: number;
+  /** Medians of new snow (cm) × 10 ÷ water (mm): observed, and the blend's snow ÷ its solid water (precip − rain). */
+  obsRatio: Num;
+  fcRatio: Num;
+  obsSnow: number;
+  fcSnow: number;
+  obsWater: number;
+  fcWater: number;
+  /** The blend's rain as a share of its precipitation on snow days. */
+  fcRainShare: Num;
+  rainDays: number;
+  /** Rain days on which the blend forecast at least FALSE_SNOW_CM of snow. */
+  falseSnow: number;
+}
+
+const median = (xs: number[]): Num => {
+  if (!xs.length) return null;
+  const v = [...xs].sort((a, b) => a - b);
+  const m = v.length >> 1;
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+};
+
+/**
+ * Where a board reports both new snow and its melted water (NOAA co-op), the snow ratio and the rain/snow
+ * split can be checked apart from the amount of water: per station and dataset, the blend at days 1–3.
+ */
+export function ratioPhase(days: ForecastDay[], file: (id: string) => SeriesFile | null): RatioPhase[] {
+  const acc = new Map<string, RatioPhase & { obsR: number[]; fcR: number[]; fcRain: number }>();
+  for (const d of days) {
+    if (d.lead > 3) continue;
+    const f = file(d.station);
+    if (!f?.series.snowCm || !f.series.precipMm) continue;
+    const next = addDays(d.date, 1);
+    const os = valueAt(f, 'snowCm', next);
+    const ow = valueAt(f, 'precipMm', next);
+    const { models } = forecastFor(d, 'snow');
+    const sn = blendOf(models, 'snow');
+    const pr = blendOf(models, 'precip');
+    const ra = blendOf(models, 'rain');
+    if (os == null || ow == null || sn == null || pr == null || ra == null) continue;
+    const key = `${d.dataset}|${d.station}`;
+    if (!acc.has(key)) {
+      acc.set(key, {
+        dataset: d.dataset, station: d.station, snowDays: 0, obsRatio: null, fcRatio: null, obsSnow: 0, fcSnow: 0, obsWater: 0, fcWater: 0,
+        fcRainShare: null, rainDays: 0, falseSnow: 0, obsR: [], fcR: [], fcRain: 0,
+      });
+    }
+    const a = acc.get(key)!;
+    if (os >= RATIO_MIN_SNOW_CM && ow >= RATIO_MIN_WATER_MM) {
+      a.snowDays++;
+      a.obsSnow += os;
+      a.fcSnow += sn;
+      a.obsWater += ow;
+      a.fcWater += pr;
+      a.fcRain += ra;
+      a.obsR.push((10 * os) / ow);
+      if (pr - ra >= 1) a.fcR.push((10 * sn) / (pr - ra));
+    } else if (os === 0 && ow >= RAIN_DAY_MIN_MM) {
+      a.rainDays++;
+      if (sn >= FALSE_SNOW_CM) a.falseSnow++;
+    }
+  }
+  return [...acc.values()].map(({ obsR, fcR, fcRain, ...r }) => ({
+    ...r, obsRatio: median(obsR), fcRatio: median(fcR), fcRainShare: r.fcWater > 0 ? fcRain / r.fcWater : null,
+  })).sort((x, y) => (x.dataset + x.station).localeCompare(y.dataset + y.station));
+}
+
 // ---------------------------------------------------------------- metrics
 
 export interface Row {
@@ -839,6 +919,21 @@ export function renderReport(input: ReportInput): string {
     });
   }));
   out.push(stRows.length ? table(['Quantity', 'Dataset', 'Station', 'n wet', 'Σfc/Σobs', 'Blend MAE', 'MAE of none'], stRows, 3) : 'Nothing to show.', '');
+
+  // 7. Snow ratio and phase
+  out.push('## 7. Snow ratio and rain/snow split at boards that melt their snow (blend, days 1–3)', '',
+    `NOAA co-op observers report each day's new snow and its melted water, so the snow ratio and the phase can be checked apart from ` +
+    `the amount. Snow days: at least ${RATIO_MIN_SNOW_CM} cm of new snow and ${RATIO_MIN_WATER_MM} mm of water. Ratio: new snow (cm) × 10 ÷ ` +
+    `water (mm), observed, against the blend's snow over its solid water (precipitation − rain). Rain days: at least ${RAIN_DAY_MIN_MM} mm ` +
+    `of water and no new snow; a false snow call is a blend forecast of at least ${FALSE_SNOW_CM} cm.`, '');
+  const rp = ratioPhase(days, file);
+  out.push(rp.length ? table(
+    ['Dataset', 'Station', 'Snow days', 'Ratio obs', 'Ratio fc', 'Snow obs / fc (cm)', 'Water obs / fc (mm)', 'Fc rain share', 'Rain days', 'False snow calls'],
+    rp.map((r) => [
+      r.dataset, r.station, String(r.snowDays), fx(r.obsRatio), fx(r.fcRatio), `${fx(r.obsSnow, 0)} / ${fx(r.fcSnow, 0)}`,
+      `${fx(r.obsWater, 0)} / ${fx(r.fcWater, 0)}`, r.fcRainShare == null ? '–' : `${Math.round(r.fcRainShare * 100)}%`,
+      String(r.rainDays), String(r.falseSnow),
+    ]), 2) : 'No board reports melted water.', '');
 
   // Limits
   const nSnow = sel('snow', 'cycles').length + sel('snow', 'backfill').length;

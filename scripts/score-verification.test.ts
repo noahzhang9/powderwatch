@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { addDays as addDaysIso } from '../src/lib/time';
 import {
   BLEND, PACK_MIN_MM, ZERO, brier, buildPairs, categorical, continuous, coverage, forecastFor, isWet, loadRecords, observe, orderModels,
-  parseSeriesFile, phase4, quantitiesFor, reliability, renderReport, rowsFor, stationBlend, windowFor, windowPairs, type Pair, type SeriesFile,
+  parseSeriesFile, phase4, quantitiesFor, ratioPhase, reliability, renderReport, rowsFor, stationBlend, windowFor, windowPairs,
+  type ForecastDay, type Pair, type SeriesFile,
 } from './score-verification';
 
 const IFS = 'ecmwf_ifs025';
@@ -351,3 +353,30 @@ describe('report', () => {
     expect(md).not.toMatch(/NaN|undefined|Infinity/);
   });
 });
+
+describe('ratioPhase', () => {
+  const day = (date: string, snow: number, precip: number, rain: number, lead = 1): ForecastDay => ({
+    dataset: 'backfill', station: 'ghcn-USC00456898', run: addDaysIso(date, -lead), date, lead, rep: true, thresholdsCm: [],
+    models: {}, repModels: { [IFS]: { snow, precip, rain }, [GFS]: { snow, precip, rain } },
+  });
+  // Board dates are report dates: day D's forecast pairs with D + 1.
+  const coop = file('2026-11-02', { snowCm: [10, 0, 0, 8], precipMm: [10, 8, 1, 4] });
+
+  it('compares the snow ratio and phase on days the board melts its snow', () => {
+    const [r] = ratioPhase([
+      day('2026-11-01', 15, 10, 0), // snow day: observed 10:1, forecast 15:1
+      day('2026-11-02', 3, 8, 6), // rain day, but the blend called 3 cm of snow
+      day('2026-11-03', 0, 1, 1), // too little water to count
+      day('2026-11-04', 6, 6, 2), // snow day: observed 20:1, forecast 15:1
+      day('2026-11-01', 15, 10, 0, 4), // lead 4: left out
+    ], () => coop);
+    expect(r).toMatchObject({ station: 'ghcn-USC00456898', snowDays: 2, obsRatio: 15, fcRatio: 15, obsSnow: 18, fcSnow: 21, obsWater: 14, fcWater: 16 });
+    expect(r.fcRainShare).toBeCloseTo(2 / 16);
+    expect(r).toMatchObject({ rainDays: 1, falseSnow: 1 });
+  });
+
+  it('needs a board that reports melted water', () => {
+    expect(ratioPhase([day('2026-11-01', 15, 10, 0)], () => file('2026-11-02', { snowCm: [10] }))).toEqual([]);
+  });
+});
+
