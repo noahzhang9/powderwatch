@@ -39,10 +39,12 @@ and a banner shows how old the snapshot is. The deploy workflow never sets the f
 
 ```bash
 npm test                               # unit tests (physics, stats, climatology, snowpack, time zones, snapshot URL parity, cache fallback,
-                                       # verification record and its validator, WPC parser, daily snapshot budget,
-                                       # SNODAS cell indexing/scaling/tar reader, the obs validator and its SNODAS merge)
+                                       # verification record and its validator, verification scoring, GHCN-Daily parser, WPC parser,
+                                       # daily snapshot budget, SNODAS cell indexing/scaling/tar reader, BC gauge steps,
+                                       # the obs validator and its SNODAS merge)
 npm run typecheck
 npx tsx scripts/backtest-snowpack.ts   # snowpack calibration/backtest against SNOTEL (≈2 min)
+npm run score:verification -- …        # forecast verification report (see "Forecast-verification archive")
 ```
 
 ## Data refresh and deployment (GitHub Pages)
@@ -70,6 +72,13 @@ appears once the last scheduled update is more than 8 hours old.
   - SNOTEL files also carry `tavgC`, the daily mean temperature (AWDB `TAVG`), which sets the snow ratio
     of new snow estimated from SWE (`src/lib/newsnow.ts`). An incremental run adds it for its recent
     window only; older files without it stay valid, and the site then uses 10:1 and says so.
+  - SNOTEL and BC files also carry `precipMm`, the gauge's catch in the 24 h ending at the reading that
+    opens each date (SNOTEL `PREC`; BC `PC.csv`, the median of the hours within 2 h of 00:00 PST), so a
+    forecast's local day D pairs with `precipMm[D + 1]`. Only verification reads it. A negative SNOTEL
+    step (the reset on the reading dated Oct 1, gauge service) is null; BC's provisional steps from −5 to
+    0 mm count as 0, and others below −5 or above 250 mm are null. Cayuse Pass (1085) has had no gauge
+    since 2018-01-10. Incremental runs add the last 45 days; the history arrives with the next full refresh.
+  - `OBS_OUT=<dir>` writes station files somewhere other than `public/data/obs/`, for local runs.
   - **One-time step once `periodRef=START` and `TAVG` are on `main`:** **Run workflow** with
     **full_refresh** ticked, so every station file is rewritten in one run, with its temperature
     history. The workflow's concurrency group keeps one waiting run and cancels it when another is
@@ -115,7 +124,10 @@ Each snapshot run also builds a verification record from the responses it fetche
 Open-Meteo calls): for the newest 00Z/12Z cycle that the global models every resort shows have run, the
 forecasts for local days 1–10 at each resort's mid band (blend and each model) and at each station's
 own point (each snowpack-scenario model), with ensemble quantiles and the "Chance of snow totals"
-chances. `scripts/verification.ts` builds it; docs/proposal.md §6 lists every field.
+chances. Stations whose daily report doesn't cover the local day (`reportEnd` in
+`src/config/stations.ts`: MeteoSwiss's 06 UTC reading, BC's daily medians) also get `rep`, the same
+amounts over the 24 h report window paired with each day (record version 2). `scripts/verification.ts`
+builds it; docs/proposal.md §6 lists every field.
 
 - The read-only build job writes it to `.cache/verification/<cycle>.json` (never into `dist/`) and
   uploads it as an artifact.
@@ -123,15 +135,26 @@ chances. `scripts/verification.ts` builds it; docs/proposal.md §6 lists every f
   `scripts/validate_verification.py`, re-serialises it and commits it to the **`data/verification`**
   branch as `cycles/YYYY-MM/<cycle>.json`. It creates the branch as an orphan on first use and never
   overwrites a file, so each cycle keeps the record from the first run that carried it. `main` never
-  holds archive data, and the deploy doesn't wait for the archive.
+  holds archive data, and the deploy doesn't wait for the archive. The validator accepts version 1
+  records (already archived) and version 2.
 - Read it with `git fetch origin data/verification` and
   `git worktree add ../powderwatch-verification data/verification`.
 
-**One-time backfill.** `npm run backfill:verification` reads Open-Meteo's Previous Runs API at each
-station that reported since the start of the window (each scenario model's forecast for every past
-day, 1–7 days ahead) and writes `.cache/verification-backfill/<date>.json`. It refuses to run when
-its estimate exceeds 1,500 weighted calls; 2026-10-01 to 2026-11-19 at 14 stations costs 535.5. It
-pushes nothing. Once the first `archive` run has created the branch, add the files to it:
+**Backfill.** `npm run backfill:verification` reads Open-Meteo's Previous Runs API (deterministic
+models, kept from January 2024) at each station that reported since the start of the window and at the
+NOAA co-op boards (`VERIFY_POINTS`): each scenario model's forecast for every past day, 1–7 days ahead.
+It writes `.cache/verification-backfill/<date>.json` (or `BACKFILL_OUT`), pushes nothing, and refuses to
+run when its estimate exceeds `BACKFILL_MAX_COST` (default 1,500). `--only <ids>` and `--no-coop` pick
+points; leave out the ECCC stations, which report depth only. A point costs 136.5 weighted calls for a
+November–April season, so 16 points cost about 2,180:
+
+```bash
+npm run backfill:verification -- --dry-run --from 2025-11-01 --to 2026-04-30   # estimate only
+BACKFILL_OUT=.cache/verification-backfill/2025-26 BACKFILL_MAX_COST=2300 \
+  npm run backfill:verification -- --from 2025-11-01 --to 2026-04-30 --only snotel-642,…,ghcn-USC00453859
+```
+
+To add backfill files to the archive once the first `archive` run has created the branch:
 
 ```bash
 git fetch origin data/verification
@@ -140,6 +163,35 @@ python3 -I scripts/validate_verification.py --kind backfill .cache/verification-
 cd ../powderwatch-verification
 git add backfill && git commit -m "chore(data): Backfill verification archive from Previous Runs" && git push origin data/verification
 ```
+
+The validator takes up to 400 files per run, so add a season at a time. Dates already archived keep
+their first file: 2026-10-01 to 2026-11-19 hold version 1 records (stations only, no `rep`). The scorer
+reads local backfills beside the archive and keeps the newer version of each station-day.
+
+**Scoring.** `npm run score:verification` scores the archived forecasts against what was measured and
+writes a Markdown report. It reads local files only and makes no network calls:
+
+```bash
+npm run fetch:ghcn                                   # NOAA co-op boards → .cache/verification-obs/ (GHCN-Daily, NCEI)
+git -C ../powderwatch-verification pull --ff-only
+npm run score:verification -- --archive ../powderwatch-verification --archive .cache/verification-backfill \
+  --obs public/data/obs --coop .cache/verification-obs --out verification.md
+```
+
+- **New snow** at boards: SLF `HN_1D`, MeteoSwiss `hns000d0`, JMA 降雪 and the co-op boards at Paradise
+  (1,651 m, read at 08:00) and Hyak (777 m, 06:00).
+- **Gauge precipitation:** SNOTEL and BC `precipMm`, co-op `PRCP`. The committed station files gain the
+  gauge's history at the next full refresh; until then, refresh SNOTEL and BC into a scratch directory
+  with `OBS_OUT` and `FULL_REFRESH=1` and pass that as `--obs`.
+- **SWE gain** on cold days with a pack (≥ 25 mm, mean temperature ≤ 0 °C), after a density and jump check.
+- ECCC stations (depth only) and the mid bands (nothing measures there) are not scored.
+
+The report gives, by quantity, dataset (cycles, backfill), lead and model: wet-day totals ratio, mean
+and median absolute error, ratios on big days, hit and false-alarm rates; 2- and 3-day totals; the
+Phase 4 check (blend at least 10% better than the median single model at days 1–3); the ensembles'
+10–90% coverage, Brier skill and reliability; a table by station; and, at the co-op boards, which melt
+the snow they measure, the snow ratio and rain/snow split apart from the amount. Its "Limits" section says what
+the numbers can't show.
 
 One-time setup:
 
@@ -232,7 +284,8 @@ src/views/      Dashboard, StormView, HistoryView, SnowpackView, About (methods)
 src/lib/requests.ts  which Open-Meteo requests each view makes (shared with the snapshot script)
 scripts/        fetch-obs.ts (station ingest and new SNODAS days), snodas.ts + backfill-snodas.ts (SNODAS reader and history),
                 validate_obs.py (the commit jobs' validator), snapshot-forecasts.ts + snapshot-plan.ts (forecast snapshot),
-                verification.ts + validate_verification.py + backfill-verification.ts (verification archive),
+                bc-asws.ts (BC ASWS CSV reader), verification.ts + validate_verification.py + backfill-verification.ts
+                (verification archive), fetch-ghcn.ts + score-verification.ts (co-op boards, verification report),
                 backtest-snowpack.ts (calibration)
 public/data/obs station daily series and SNODAS pseudo-station series (generated)
 dist/data/fc    forecast snapshot (generated at deploy, not committed)
@@ -244,4 +297,5 @@ Code: MIT (see `LICENSE`). Station data in `public/data/obs/` is processed third
 each source's own licence — see [`public/data/NOTICE.md`](public/data/NOTICE.md), which also covers
 SNODAS (with NSIDC's required citation) and the NOAA benchmarks (NBM, and WPC's chances, which the deployed `data/fc/wpc-*.json` holds in processed form). Forecast data comes
 from [Open-Meteo](https://open-meteo.com/) (CC BY 4.0): the deployed site serves unmodified snapshot
-copies under `data/fc/`, and this repo stores none.
+copies under `data/fc/`, and this repo stores none. The verification report's co-op boards come from
+NOAA NCEI's GHCN-Daily (US federal data), fetched locally into `.cache/` and neither committed nor deployed.

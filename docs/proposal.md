@@ -3,7 +3,7 @@
 
 **Project Proposal — Revision 3, 20 November 2026**
 
-**Status (as of 2026-11-20):** Phases 1–3 are implemented for six resorts; Niseko United joined on 2026-11-20. At the three US resorts, the Snowpack tab also offers NOAA SNODAS modelled snowpack at each band; it is ingested daily from 2026-11-15, and its history arrives through a manually run backfill workflow. Phase 4 (verification) has its forecast archive: two records a day on the `data/verification` branch, and a one-time backfill from 2026-10-01; the verification analysis is still to build. Phase 5 (alerts and personalization) is partly done: trips exist, alerts do not.
+**Status (as of 2026-11-30):** Phases 1–3 are implemented for six resorts; Niseko United joined on 2026-11-20. At the three US resorts, the Snowpack tab also offers NOAA SNODAS modelled snowpack at each band; it is ingested daily from 2026-11-15, and its history arrives through a manually run backfill workflow. Phase 4 (verification) has its forecast archive (two records a day on the `data/verification` branch), Previous Runs backfills of the 2024–25 and 2025–26 seasons and of this one, and a scoring report (`npm run score:verification`) against snow boards, precipitation gauges and SWE; weighting the blend by skill and calibrating the probabilities are still to build. Phase 5 (alerts and personalization) is partly done: trips exist, alerts do not.
 
 ---
 
@@ -308,7 +308,7 @@ These remain links.
 | Past runs | `single-runs-api.open-meteo.com/v1/forecast?run=…` | Retention about 5 months. Requests for runs that aren't published yet return HTTP 400. |
 | Run timing | `api.open-meteo.com/data/<id>/static/meta.json` | Initialisation time, availability time and update interval. |
 | WPC winter chances (benchmark) | `mapservices.weather.noaa.gov/vector/rest/services/precip/wpc_prob_winter_precip/MapServer` | Layers 1–3, 6–8 and 11–13: Day 1/2/3 chance of ≥ 4/8/12 in, as polygons with `dn`, `outlook`, `issue_time`, `start_time`, `end_time` (UTC). Queried by the scheduled job only (a point query per layer and resort, plus each layer's distinct times); the service sometimes answers 504 or an empty body, so requests are retried. |
-| Previous runs (archive backfill) | `previous-runs-api.open-meteo.com/v1/forecast` | `<var>_previous_day1…7`: each hour as forecast 1–7 days earlier, at fixed 24 h lead offsets (so one day mixes runs). Deterministic models only, archived from January 2024. Used once, by `npm run backfill:verification`. |
+| Previous runs (archive backfill) | `previous-runs-api.open-meteo.com/v1/forecast` | `<var>_previous_day1…7`: each hour as forecast 1–7 days earlier, at fixed 24 h lead offsets (so one day mixes runs). Deterministic models only, archived from January 2024. Used by `npm run backfill:verification` at the stations and the co-op boards: 136.5 weighted calls per point for a November–April season. |
 | Reanalysis (backtests) | `archive-api.open-meteo.com/v1/archive` | ERA5. |
 
 ### Snow observations
@@ -339,10 +339,15 @@ These remain links.
   | Snoqualmie / Alpental | 896 m (2,940 ft), Summit Central base | 1,178 m (3,865 ft), top of Summit Central | 1,652 m (5,420 ft), Alpental Top Station | Operator trail maps (Summit Central top, Alpental Top Station); USGS 3DEP for the Central base, which the operator does not publish |
   | Stevens Pass | 1,238 m (4,061 ft) | 1,480 m (4,853 ft), top of Hogsback Express | 1,782 m (5,845 ft), Cowboy Mountain | Operator mountain stats (base, highest point); USGS 3DEP for mid |
 - **NWAC** has on-site stations at Crystal, Alpental, Snoqualmie Pass and Stevens Pass, but no public API and no stated licence. Data before the current water year isn't accessible, and its CSV export sits behind Turnstile. NWAC is linked, not ingested.
+- **Verification-only observations** (no view shows them):
+  - Precipitation gauges in the SNOTEL and BC files (`precipMm`): SNOTEL `PREC` in 0.1 in steps, BC `PC` (provisional, so its steps are filtered). Cayuse Pass (1085) has had no gauge since 2018-01-10.
+  - Two NOAA co-op snow boards in GHCN-Daily (NCEI), each reporting 24 h new snow, its melted water and depth: Mount Rainier Paradise (USC00456898, 1,651 m, read at 08:00 since 2023-09-13), 25 km southwest of Crystal's mid band and 90 m below it, on Rainier's snowier south side; and Hyak (USC00453859, 777 m, read at 06:00), 2.7 km southeast of Snoqualmie's base band and 120 m below it. `scripts/fetch-ghcn.ts` fetches them locally before scoring.
+  - GHCN-Daily also lists co-op stations at Snoqualmie Pass and Stevens Pass and a CoCoRaHS observer near Snoqualmie Pass, none of which reported from November 2025 to November 2026; Stampede Pass (an airport-type station) reports precipitation only.
 - **Licences:**
   - NRCS: US federal data.
   - ECCC: ECCC Data Servers End-use Licence (credit: "Data Source: Environment and Climate Change Canada").
   - BC: OGL-BC.
+  - NOAA NCEI GHCN-Daily: US federal data.
   - SLF: CC BY 4.0, credited "WSL Institute for Snow and Avalanche Research SLF".
   - MeteoSwiss: CC BY 4.0, credited "Source: MeteoSwiss".
   - Open-Meteo: CC BY 4.0, non-commercial use, fewer than 10,000 calls a day.
@@ -355,6 +360,8 @@ These remain links.
   - BC: median of the hourly readings for each PST day.
   - SLF: daily value.
   - MeteoSwiss: the 06 UTC reading.
+  - NOAA co-op: the 24 h to the observer's reading (08:00 at Paradise, 06:00 at Hyak), dated by the reading.
+  - Gauges: the step between SNOTEL's midnight (PST) readings; for BC, between the medians of the hours within 2 h of 00:00 PST.
 
 ### Modelled snowpack (SNODAS)
 
@@ -440,11 +447,12 @@ GitHub Action backfill-snodas (manual only)
 
 - **Verification archive** (`scripts/verification.ts`, branch `data/verification`):
   - **Which runs:** every snapshot run names the newest 00Z or 12Z cycle that all current global models shared by every resort have run, from the run metadata it already fetches (the cycle hours are the model catalogue's full-length runs; a model more than one cycle behind is listed as lagging rather than holding the cycle back). A global model only some resorts show doesn't define the cycle, so a slow one can't hold every resort's record back; the record holds its latest run, and `runs` says which. It writes that cycle's record, and the `archive` job keeps the first record it sees for each cycle and never overwrites it. So each cycle is archived from the first snapshot run that carried it; which run that is depends on when the slowest global model publishes.
-  - **What:** for local days 1–10 (day 1 is the first local day starting after the cycle time; days follow `toDaily`'s convention), at each resort's mid band the blend (with its daily centre count) and each model, and at each station's own point each snowpack-scenario model: daily snowfall through PowderWatch physics, precipitation (negative hourly values, an artefact of some models' de-accumulated output, count as none, as in the rain/snow split), rain, Tmin/Tmax and snow-level range (from the resort's pressure profile, as in the views). At the US resorts' mid band, NBM's own snowfall, precipitation, Tmin/Tmax and snow level, and WPC's Day 1–3 categories with their periods, too. Ensembles at both: daily p10/p50/p90 of snowfall and precipitation, the chance of each "Chance of snow totals" threshold (1, 4, 8, 12, 20 in) per day, and the same over 3, 7 and 10 days from day 1. Plus each model's run time and the stations skipped and why. A day counts only when every hour of it has data.
+  - **What:** for local days 1–10 (day 1 is the first local day starting after the cycle time; days follow `toDaily`'s convention), at each resort's mid band the blend (with its daily centre count) and each model, and at each station's own point each snowpack-scenario model: daily snowfall through PowderWatch physics, precipitation (negative hourly values, an artefact of some models' de-accumulated output, count as none, as in the rain/snow split), rain, Tmin/Tmax and snow-level range (from the resort's pressure profile, as in the views). At the US resorts' mid band, NBM's own snowfall, precipitation, Tmin/Tmax and snow level, and WPC's Day 1–3 categories with their periods, too. Ensembles at both: daily p10/p50/p90 of snowfall and precipitation, the chance of each "Chance of snow totals" threshold (1, 4, 8, 12, 20 in) per day, and the same over 3, 7 and 10 days from day 1. Plus each model's run time and the stations skipped and why. A day counts only when every hour of it has data. Stations whose daily report doesn't cover the local day (`reportEnd`: MeteoSwiss 06 UTC, BC noon to noon PST, the co-op boards' reading times) also get `rep`: each model's snow, precipitation and rain, and the ensemble's quantiles and chances, over the 24 h report window paired with each local day.
   - **No extra Open-Meteo calls:** the record reuses the snapshot's responses. Station points come from the Snowpack tab's requests, so a station is archived only when this run's snapshot holds them; a station whose latest reading is too old for a projection (`no-projection`), or whose requests the run skipped for budget (`not-in-snapshot`), is listed in `skipped`. Ensemble run times are not in the snapshot and are not recorded.
-  - **Format:** one JSON file per cycle, `cycles/YYYY-MM/2026-11-20T00Z.json`, about 40–60 kB (10–14 kB gzipped), two a day: 30–45 MB a year as JSON, about a quarter of that as git stores it. Per-cycle files are append-only by construction (a new file per cycle, none ever edited), need no merge, and let the archive job keep the first run's record by checking whether the file exists.
+  - **Format:** record version 2 (version 1, before `rep`, stays as archived). One JSON file per cycle, `cycles/YYYY-MM/2026-11-20T00Z.json`, about 40–60 kB (10–14 kB gzipped), two a day: 30–45 MB a year as JSON, about a quarter of that as git stores it. Per-cycle files are append-only by construction (a new file per cycle, none ever edited), need no merge, and let the archive job keep the first run's record by checking whether the file exists.
   - **Path:** the read-only `build` job writes the record to `.cache/verification/` (never into `dist/`) and uploads it as an artifact (kept 7 days, so a failed archive job can be re-run). The `archive` job holds `contents: write` and runs no npm code: it copies `scripts/validate_verification.py` from `main`, switches to `data/verification` (an orphan branch, created on first use), validates the record (allowed key set, finite bounded numbers, 512 kB cap, strict file names) and re-serialises it, then commits and pushes to that branch only. Deploy does not depend on it.
-  - **Backfill:** `npm run backfill:verification` reads the Previous Runs API for 2026-10-01 to 2026-11-19 at the 14 stations that reported in that window (Whistler Roundhouse is silent): 535.5 weighted calls, one request per station. Its records (`backfill/YYYY-MM/<date>.json`) hold, for each valid local date and scenario model, the day as forecast 1–7 days earlier; there are no ensembles or snow levels, and each hour comes from the run 24 h × lead before it rather than from one cycle.
+  - **Backfill:** `npm run backfill:verification` reads the Previous Runs API for any window from January 2024, at the stations that reported in it and at the co-op boards: one request per point, 136.5 weighted calls per point for a November–April season. Its records (`backfill/YYYY-MM/<date>.json`) hold, for each valid local date and scenario model, the day as forecast 1–7 days earlier (and `rep` where the point has a report window); there are no ensembles or snow levels, and each hour comes from the run 24 h × lead before it rather than from one cycle. The branch holds 2026-10-01 to 2026-11-19 at 14 stations (version 1). Version 2 backfills of 2024-11-01 to 2025-04-30, 2025-11-01 to 2026-04-30 and 2026-10-01 to 2026-11-29 at 16 points (ECCC, which reports depth only, left out) cost 5,100 weighted calls and sit in `.cache/verification-backfill/` until added to the branch; the archive keeps its first file for each date.
+  - **Scoring:** `scripts/score-verification.ts` (`npm run score:verification`) reads archive directories, station files and the co-op files, and writes a Markdown report. Local forecast day D pairs with the report dated D + 1 (src/lib/recent.ts), over `rep` where the point has one (except BC's gauge, which steps at 00:00 PST). It scores new snow at boards, gauge precipitation, and SWE gain on cold days with a pack (≥ 25 mm, mean temperature ≤ 0 °C, after a density and jump check), by dataset, lead and model, with the station blend as the family-balanced mean of the archived models and a baseline that forecasts nothing. Overlapping archives are deduplicated (the higher record version wins).
 
 - **Frontend:** React 19, Vite 8, Tailwind 4, ECharts 6 (SVG renderer). The bundle is about 280 kB gzipped, mostly ECharts.
 - **Charts:**
@@ -464,17 +472,26 @@ GitHub Action backfill-snodas (manual only)
 | 1 — Forecast dashboard | Multi-model snowfall, bands, freezing/snow level, temperatures, ensembles, run timing | **Done** |
 | 2 — Snowpack tracker | Station history, percentiles, previous season, depth/SWE; SNODAS modelled points at the US resorts' bands | **Done** (SNODAS history pending its backfill run) |
 | 3 — Snowpack projection | Layered model, ensemble spread, scenarios, backtest | **Done** (Cascades calibration) |
-| 4 — Verification | See below | Archive running; analysis next |
+| 4 — Verification | See below | Archive and scoring running; skill weights and calibration next |
 | 5 — Personalization & alerts | See below | Trips done |
 
 **Phase 4 — Verification**
 
-1. **Archive** (done): every 00Z and 12Z cycle's day-1 to day-10 forecasts at each resort's mid band and each station's own point, with ensemble quantiles and chances, on the `data/verification` branch (§6). Backfilled from 2026-10-01 with the Previous Runs API (days 1–7, deterministic only).
-2. Verify against observations:
-   - Precipitation: SNOTEL and BC ΔSWE.
-   - Snowfall: SLF `HN_1D`, MeteoSwiss `hns000d0` and ECCC/BC Δdepth.
-3. Report bias and MAE by model, band and lead time. Weight the blend by skill.
-4. Produce ensemble reliability diagrams and calibrate the probabilities.
+1. **Archive** (done): every 00Z and 12Z cycle's day-1 to day-10 forecasts at each resort's mid band and each station's own point, with ensemble quantiles and chances, on the `data/verification` branch (§6). Backfilled with the Previous Runs API (days 1–7, deterministic only) for the 2024–25 and 2025–26 seasons and from 2026-10-01.
+2. **Verify against observations** (done, `npm run score:verification`):
+   - Precipitation: SNOTEL and BC gauges, NOAA co-op melted precipitation.
+   - Snowfall: SLF `HN_1D`, MeteoSwiss `hns000d0`, JMA 降雪 and the NOAA co-op boards at Paradise and Hyak. Depth change isn't used: new snow settles within hours.
+   - SWE gain on cold days with a pack, as a check on snow water.
+3. Report bias and MAE by model and lead time (done at station points; nothing measures at the mid bands). Still to build: weight the blend by skill.
+4. Ensemble reliability tables, 10–90% coverage and Brier skill are in the report. Still to build: calibrate the probabilities.
+
+**First results** (as of 2026-11-30; Previous Runs backfills of 2024-11-01 to 2025-04-30, 2025-11-01 to 2026-04-30 and 2026-10-01 to 2026-11-29 at 16 points, and 21 archived cycles; the blend is the family-balanced mean of the station models, day 1 unless stated):
+- **New snow at boards** (SLF ×2, MeteoSwiss, JMA, NOAA co-op ×2): the blend forecasts 1.18× the measured total on wet days, with a mean error of 5.6 cm against 7.6 cm for forecasting nothing. On days with at least 5 cm, its median ratio to the measurement is 0.91 (middle half 0.52–1.39), and 42% fall within ±50%; 2-day totals, 54%.
+- **Gauge precipitation** (7 SNOTEL, 2 BC, 2 co-op): 0.95× the measured total, mean error 5.1 mm against 12.4 mm; median ratio 0.89 (0.62–1.21) on days with at least 5 mm, 57% within ±50%.
+- **Phase 4 bar** (blend at least 10% better than the median single model, days 1–3): met for gauge precipitation (17%) and SWE gain (12%), not for new snow (9%), where ICON alone matches the blend.
+- **By station:** at Combatzeline (SLF NEN3) the blend forecasts 1.73× the measured snow and does no better than forecasting nothing. Paradise gets 0.97× the water but 1.36× the snow; Hyak 0.90× the water but 0.60× the snow.
+- **Snow ratio and phase** at the co-op boards (days 1–3): at Paradise the physics' ratio is 11.0:1 against 9.3:1 measured on 330 snow days, and on 42 of 78 rain days the blend called for at least 2.5 cm of snow. At Hyak the ratio is about right (7.4 against 7.1), but the blend puts 52% of the snow days' water down as rain.
+- **Ensembles** (21 cycles only): 86% of board new snow (n = 49) and 82% of gauge precipitation (n = 220) fell inside the 10–90% range at days 1–3.
 5. Run the snowpack backtest for BC (3A20P, 3A25P) and for ATT2 using depth-only forcing.
 
 **Phase 5 — Personalization & alerts**
@@ -524,7 +541,7 @@ Next:
 | Challenge | Mitigation in place | Remaining |
 |---|---|---|
 | Global models smooth terrain | Regional 1–3 km models within range; downscaled temperature per band; station-based verification planned | Precipitation bias correction needs Phase 4 data |
-| Provider snowfall inconsistent | One phase/ratio method for all models; Open-Meteo raw 7:1 available as a toggle | Ratio not yet verified against HN observations |
+| Provider snowfall inconsistent | One phase/ratio method for all models; Open-Meteo raw 7:1 available as a toggle | Checked at two NOAA co-op boards (2024–26, Phase 4): too fluffy and too often snow at Paradise (1,651 m), too often rain at Hyak (777 m); not yet recalibrated |
 | Snow depth ≠ cumulative snowfall | Layered settling/melt model, calibrated (17.7 cm 10-day RMSE held out) | BC and Alpine calibration; wind redistribution ignored |
 | Spread ≠ probability | Labelled as spread; equal centre weights; coverage rules | Reliability calibration (Phase 4) |
 | Changing blend membership with lead time | Model counts shown; ensemble plume stops below three centres | Optional fixed-membership blend for days 10–15 |
