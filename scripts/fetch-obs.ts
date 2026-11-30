@@ -2,7 +2,8 @@
  * Fetches snow-depth (and SWE where measured) history for every station in
  * src/config/stations.ts and writes compact daily series to public/data/obs/ (OBS_OUT overrides the directory
  * for local runs: it reads and writes the files there instead). SNOTEL and BC ASWS stations also get their
- * precipitation gauge's daily precipitation (`precipMm`, src/lib/obs.ts), for verification.
+ * precipitation gauge's daily precipitation (`precipMm`, src/lib/obs.ts), and SLF IMIS stations their daily mean
+ * air temperature (`tavgC`, scripts/slf-imis.ts), for verification.
  *
  * Runs server-side on a schedule (see README): several sources send no CORS
  * headers, SNOTEL's API is flaky and needs retries, and SLF's terms ask that
@@ -40,6 +41,7 @@ import type { StationFile } from '../src/lib/obs';
 import { addDays, todayIn } from '../src/lib/time';
 import { jmaDailyUrl, jmaPlan, mergeJmaMonths, parseJmaDaily, parseJmaSourceId, type JmaPage } from './jma';
 import { bcColumn, pstDailyMedians, pstStartReadings } from './bc-asws';
+import { dailyMeanTemps, parseImisApi, parseImisCsv, type HalfHour } from './slf-imis';
 import { datedADayEarly, fromFile, gaugeSteps, sameData, setVal, shrunkSeries, toFile, type Daily } from './obs-file';
 import { fetchSnodasDay } from './snodas';
 
@@ -209,6 +211,20 @@ async function bcAsws(st: StationDef, since: string | null): Promise<Daily> {
 // ---------------------------------------------------------------- SLF IMIS
 let slfRecent: Promise<{ station_code: string; measure_date: string; HS: number | null; HN_1D: number | null }[]> | null = null;
 
+/**
+ * IMIS air temperature (scripts/slf-imis.ts): the station's 30-minute history file on full refreshes, and the API's
+ * last 7 days on every run (one request per station), as daily means over the Europe/Zurich day.
+ */
+async function slfAirTemps(st: StationDef, since: string | null): Promise<Map<string, number>> {
+  const lists: HalfHour[][] = [];
+  if (!since) {
+    lists.push(parseImisCsv(await fetchText(`https://measurement-data.slf.ch/imis/data/by_station/${st.sourceId}.csv`), st.sourceId));
+  }
+  const api = await fetchText(`https://measurement-api.slf.ch/public/api/imis/station/${st.sourceId}/measurements?period_in_days=7`);
+  lists.push(parseImisApi(JSON.parse(api), st.sourceId));
+  return dailyMeanTemps(lists);
+}
+
 async function slf(st: StationDef, since: string | null): Promise<Daily> {
   const d: Daily = new Map();
   // Incremental runs use only the 7-day public API (scheduled runs are hours apart; the weekly full refresh backfills).
@@ -231,6 +247,13 @@ async function slf(st: StationDef, since: string | null): Promise<Daily> {
     if (r.station_code !== st.sourceId) continue;
     if (r.HS != null) setVal(d, r.measure_date.slice(0, 10), 'depth', cleanDepth(r.HS));
     if (r.HN_1D != null) setVal(d, r.measure_date.slice(0, 10), 'newSnow', Math.max(0, r.HN_1D));
+  }
+  // Temperatures are for verification only: a failure leaves this run's snow values in place. On a full refresh the
+  // file then has no temperatures, and the shrink guard keeps the previous file if it had them.
+  try {
+    for (const [day, c] of await slfAirTemps(st, since)) setVal(d, day, 'tavg', c);
+  } catch (err) {
+    console.warn(`· ${st.id}: no air temperature this run (${(err as Error).message})`);
   }
   return d;
 }

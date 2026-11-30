@@ -12,8 +12,11 @@ export interface StationFile {
   /** Measured new snow per day, where the source reports it (SLF, MeteoSwiss, some ECCC). */
   newSnowCm?: (number | null)[] | null;
   /**
-   * Mean air temperature over the date (midnight to midnight, station time), °C, where the source reports it
-   * (SNOTEL TAVG). Older files and other sources have none.
+   * Mean air temperature over the date, °C, where the source reports it; older files and other sources have none.
+   * SNOTEL: AWDB TAVG, midnight to midnight PST. SLF IMIS: the mean of the 30-minute `TA_30MIN_MEAN` values whose
+   * half-hours end after 00:00 and at or before 24:00 Europe/Zurich time on the date, when at least 90% of them are
+   * present (scripts/slf-imis.ts). The views read SNOTEL's (snow ratio of new snow estimated from SWE); SLF's is
+   * for verification.
    */
   tavgC?: (number | null)[] | null;
   /**
