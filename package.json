@@ -15,6 +15,7 @@
     "snapshot": "tsx scripts/snapshot-forecasts.ts",
     "backfill:verification": "tsx scripts/backfill-verification.ts",
     "fetch:ghcn": "tsx scripts/fetch-ghcn.ts",
+    "score:verification": "tsx scripts/score-verification.ts",
     "backfill:snodas": "tsx scripts/backfill-snodas.ts"
   },
   "dependencies": {
