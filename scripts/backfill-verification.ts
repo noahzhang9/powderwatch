@@ -1,16 +1,20 @@
 /**
- * One-time backfill for the verification archive, from Open-Meteo's Previous Runs API: what each
- * snowpack-scenario model forecast for each past day, 1 to 7 days ahead, at each station's own point.
- * Writes one record per valid local date (scripts/verification.ts, `buildBackfillRecords`) to
- * .cache/verification-backfill/; it pushes nothing. README ("Forecast-verification archive") has the
- * steps that validate the files and add them to the data/verification branch.
+ * Verification backfill from Open-Meteo's Previous Runs API (deterministic models, archived from January 2024):
+ * what each snowpack-scenario model forecast for each past day, 1 to 7 days ahead, at each station's own point
+ * and at each verification-only co-op board (VERIFY_POINTS). Writes one record per valid local date
+ * (scripts/verification.ts, `buildBackfillRecords`) to .cache/verification-backfill/; it pushes nothing.
+ * README ("Forecast-verification archive") has the steps that validate the files and add them to the
+ * data/verification branch. Points with a report window other than the local day also get `rep`.
  *
  *   npm run backfill:verification -- --dry-run          # plan and estimated cost only, no requests
  *   npm run backfill:verification                       # 2026-10-01 to yesterday (UTC)
- *   npm run backfill:verification -- --from 2026-10-01 --to 2026-11-19
+ *   npm run backfill:verification -- --from 2025-11-01 --to 2026-04-30
+ *   npm run backfill:verification -- --only ghcn-USC00456898,snotel-642   # some points only
+ *   npm run backfill:verification -- --no-coop          # stations only
  *
- * Stations that reported nothing since --from are left out (nothing to verify them against). The run
- * refuses to start when the estimated weighted cost is over BACKFILL_MAX_COST (default 1,500).
+ * Stations that reported nothing since --from are left out (nothing to verify them against); co-op boards
+ * are always included (their observations come from scripts/fetch-ghcn.ts). The run refuses to start when
+ * the estimated weighted cost is over BACKFILL_MAX_COST (default 1,500).
  *
  * Env: PW_CONTACT (URL added to the User-Agent), BACKFILL_OUT (output directory), BACKFILL_MAX_COST.
  */
@@ -18,19 +22,19 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RESORTS } from '../src/config/resorts';
-import { stationsFor } from '../src/config/stations';
+import { VERIFY_POINTS, stationsFor } from '../src/config/stations';
 import type { StationFile } from '../src/lib/obs';
 import { previousRunsUrl, type OmResponse } from '../src/lib/openmeteo';
 import { SCENARIO_MODELS, pointOf } from '../src/lib/requests';
 import { addDays, daysBetween } from '../src/lib/time';
 import { estimateCost } from './snapshot-plan';
-import { buildBackfillRecords } from './verification';
+import { buildBackfillRecords, type BackfillPoint } from './verification';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = process.env.BACKFILL_OUT ? resolve(process.env.BACKFILL_OUT) : join(ROOT, '.cache/verification-backfill');
 const MAX_COST = Number(process.env.BACKFILL_MAX_COST ?? 1500);
 const CONTACT = process.env.PW_CONTACT;
-const UA = `PowderWatch/0.2 (personal snow dashboard; one-time verification backfill${CONTACT ? `; +${CONTACT}` : ''})`;
+const UA = `PowderWatch/0.2 (personal snow dashboard; verification backfill${CONTACT ? `; +${CONTACT}` : ''})`;
 /** Paced well under the free tier's 600 weighted calls a minute. */
 const COST_PER_MINUTE = 300;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -60,10 +64,13 @@ async function main() {
   if (!DATE.test(from) || !DATE.test(to) || daysBetween(from, to) < 0) throw new Error(`bad window ${from}..${to}`);
   const dates = Array.from({ length: daysBetween(from, to) + 1 }, (_, i) => addDays(from, i));
 
-  const jobs: { resort: (typeof RESORTS)[number]; station: ReturnType<typeof stationsFor>[number]; url: string }[] = [];
+  const only = arg('--only')?.split(',');
+  const want = (id: string) => !only || only.includes(id);
+  const jobs: { resort: (typeof RESORTS)[number]; station: BackfillPoint; url: string }[] = [];
   const left: string[] = [];
   for (const r of RESORTS) {
     for (const st of stationsFor(r.id)) {
+      if (!want(st.id)) continue;
       const file = await readFile(join(ROOT, 'public/data/obs', `${st.id}.json`), 'utf-8').then((t) => JSON.parse(t) as StationFile).catch(() => null);
       if (!file?.lastDepthDate || file.lastDepthDate < from) {
         left.push(st.id);
@@ -73,8 +80,15 @@ async function main() {
       jobs.push({ resort: r, station: st, url: previousRunsUrl(pointOf(st), SCENARIO_MODELS, r.tz, from, addDays(to, 1)) });
     }
   }
+  if (!process.argv.includes('--no-coop')) {
+    for (const p of VERIFY_POINTS.filter((x) => want(x.id))) {
+      const r = RESORTS.find((x) => x.id === p.resortId)!;
+      jobs.push({ resort: r, station: p, url: previousRunsUrl(pointOf(p), SCENARIO_MODELS, r.tz, from, addDays(to, 1)) });
+    }
+  }
+  if (!jobs.length) throw new Error('nothing to backfill');
   const cost = jobs.reduce((s, j) => s + estimateCost(j.url), 0);
-  console.log(`backfill ${from}..${to} (${dates.length} days): ${jobs.length} station points × ${SCENARIO_MODELS.length} models, ` +
+  console.log(`backfill ${from}..${to} (${dates.length} days): ${jobs.length} points × ${SCENARIO_MODELS.length} models, ` +
     `est. ${cost.toFixed(1)} weighted calls (${estimateCost(jobs[0]?.url ?? 'https://x/?').toFixed(1)} each); left out (no readings since ${from}): ${left.join(', ') || 'none'}`);
   if (cost > MAX_COST) throw new Error(`estimated cost ${cost.toFixed(0)} is over BACKFILL_MAX_COST (${MAX_COST}); shorten the window`);
   if (process.argv.includes('--dry-run')) return;
