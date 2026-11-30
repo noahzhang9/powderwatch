@@ -57,10 +57,14 @@ export interface ForecastDay {
   date: string;
   /** 1 = day 1. */
   lead: number;
-  /** Values come from the point's report-window totals (`rep`). */
+  /** The point has report-window totals (`rep`); `windowFor` says which quantities use them. */
   rep: boolean;
+  /** Local-day totals. */
   models: Record<string, ModelDay>;
   ens?: { snow: Quant | null; precip: Quant | null; pge: Num[] | null };
+  /** Report-window totals (`rep`), where the point has them. */
+  repModels?: Record<string, ModelDay>;
+  repEns?: { snow: Quant | null; precip: Quant | null; pge: Num[] | null };
   /** The record's chance thresholds (cm), which `ens.pge` follows. */
   thresholdsCm: number[];
 }
@@ -201,7 +205,7 @@ export function loadRecords(records: unknown[]): LoadResult {
 
   const seen = new Set<string>();
   const push = (d: ForecastDay) => {
-    if (!Object.keys(d.models).length) return;
+    if (!Object.keys(d.models).length && !Object.keys(d.repModels ?? {}).length) return;
     const key = [d.dataset, d.station, d.run, d.date, d.lead].join('|');
     if (seen.has(key)) return;
     seen.add(key);
@@ -221,13 +225,11 @@ export function loadRecords(records: unknown[]): LoadResult {
       }
       const station = p.id;
       const rep = isObj(p.rep) && isObj(p.rep.models) ? p.rep : null;
-      // A report-window ensemble when the point has one; otherwise the local-day ensemble (same observation).
-      const ens = rep && isObj(rep.ens) ? rep.ens : p.ens;
       p.days.forEach((date, i) => {
         if (!isDate(date)) return;
         push({
-          dataset: 'cycles', station, run, date, lead: i + 1, rep: !!rep,
-          models: modelsAt(rep ? rep.models : p.models, i), ens: ensAt(ens, i), thresholdsCm,
+          dataset: 'cycles', station, run, date, lead: i + 1, rep: !!rep, models: modelsAt(p.models, i), ens: ensAt(p.ens, i), thresholdsCm,
+          ...(rep ? { repModels: modelsAt(rep.models, i), repEns: ensAt(rep.ens, i) } : {}),
         });
       });
     }
@@ -241,8 +243,8 @@ export function loadRecords(records: unknown[]): LoadResult {
     (rec.leads as unknown[]).map(num).forEach((lead, i) => {
       if (lead == null || !Number.isInteger(lead) || lead < 1) return;
       push({
-        dataset: 'backfill', station, run: addDays(date, -lead), date, lead, rep: !!rep,
-        models: modelsAt(rep ? rep.models : p.models, i), thresholdsCm,
+        dataset: 'backfill', station, run: addDays(date, -lead), date, lead, rep: !!rep, models: modelsAt(p.models, i), thresholdsCm,
+        ...(rep ? { repModels: modelsAt(rep.models, i) } : {}),
       });
     });
   }
@@ -327,6 +329,23 @@ export function observe(id: string, date: string, q: Quantity, f: SeriesFile | n
 }
 
 // ---------------------------------------------------------------- pairs
+
+/**
+ * Which forecast totals match a quantity's observation: the report window where the point has one, except BC's
+ * gauge, whose steps are taken at 00:00 PST (the local day); BC's report window follows its daily SWE medians.
+ */
+export function windowFor(id: string, q: Quantity): 'rep' | 'day' {
+  return sourceOf(id) === 'bc' && q === 'precip' ? 'day' : 'rep';
+}
+
+/** The models (and ensemble) a quantity is scored with, and whether they are report-window totals. */
+export function forecastFor(d: ForecastDay, q: Quantity): { models: Record<string, ModelDay>; ens: ForecastDay['ens']; rep: boolean } {
+  if (d.repModels && windowFor(d.station, q) === 'rep') {
+    // Without a report-window ensemble, the local-day one (a few hours off) stands in.
+    return { models: d.repModels, ens: d.repEns ?? d.ens, rep: true };
+  }
+  return { models: d.models, ens: d.ens, rep: false };
+}
 
 export function forecastValue(q: Quantity, m: ModelDay): Num {
   if (q === 'snow') return m.snow;
@@ -416,24 +435,28 @@ export function buildPairs(days: ForecastDay[], file: (id: string) => SeriesFile
       noFile.add(d.station);
       continue;
     }
-    if (d.rep) repDays[d.dataset]++;
-    const rain = blendOf(d.models, 'rain');
+    let usedRep = false;
     for (const q of qs) {
-      const o = observe(d.station, d.date, q, f, rain);
+      const use = forecastFor(d, q);
+      const o = observe(d.station, d.date, q, f, blendOf(use.models, 'rain'));
       if (o === 'qc') {
         if (!qc.has(d.station)) qc.set(d.station, new Set());
         qc.get(d.station)!.add(d.date);
         continue;
       }
       if (o == null) continue;
-      const fc = forecasts(q, d.models);
-      if (fc) pairs.push({ dataset: d.dataset, quantity: q, station: d.station, run: d.run, date: d.date, lead: d.lead, span: 1, obs: o, fc });
-      if (d.dataset === 'cycles' && d.ens && q !== 'swe') {
-        const quant = q === 'snow' ? d.ens.snow : d.ens.precip;
-        const pge = q === 'snow' ? d.ens.pge : null;
+      const fc = forecasts(q, use.models);
+      if (fc) {
+        pairs.push({ dataset: d.dataset, quantity: q, station: d.station, run: d.run, date: d.date, lead: d.lead, span: 1, obs: o, fc });
+        usedRep ||= use.rep;
+      }
+      if (d.dataset === 'cycles' && use.ens && q !== 'swe') {
+        const quant = q === 'snow' ? use.ens.snow : use.ens.precip;
+        const pge = q === 'snow' ? use.ens.pge : null;
         if (quant || pge) ens.push({ quantity: q, station: d.station, date: d.date, lead: d.lead, obs: o, q: quant, pge, thresholdsCm: d.thresholdsCm });
       }
     }
+    if (usedRep) repDays[d.dataset]++;
   }
   return {
     pairs, ens,
@@ -466,7 +489,7 @@ export function windowPairs(days: ForecastDay[], file: (id: string) => SeriesFil
     for (const q of quantitiesFor(station).filter((x) => x !== 'swe')) {
       const obs = run.map((x) => observe(station, x.date, q, f, null));
       if (obs.some((o) => typeof o !== 'number')) continue;
-      const per = run.map((x) => forecasts(q, x.models));
+      const per = run.map((x) => forecasts(q, forecastFor(x, q).models));
       if (per.some((p) => !p)) continue;
       const ids = Object.keys(per[0]!).filter((id) => id !== BLEND && id !== ZERO && per.every((p) => id in p!));
       if (!ids.length) continue;
@@ -827,7 +850,8 @@ export function renderReport(input: ReportInput): string {
       'and it has no ensembles.',
     `- **Alignment.** Local forecast days are compared with reports for the 24 h ending on the next morning (SLF, NOAA co-op) or on the same ` +
       `date (MeteoSwiss 06 UTC, JMA's JST day, SNOTEL midnight PST); a few hours apart except where report windows (\`rep\`) were archived ` +
-      `(${pr.repDays.cycles + pr.repDays.backfill} station-day forecasts here). BC values are daily medians, about half a day off.`,
+      `(${pr.repDays.cycles + pr.repDays.backfill} station-day forecasts here). BC's SWE is a daily median, scored over a noon-to-noon (PST) ` +
+      'window; its gauge steps are taken at 00:00 PST.',
     '- **Gauges miss snow in wind** (undercatch, often 10–30% or more), which makes forecasts look too wet against gauge precipitation.',
     `- **SWE gain is not snowfall.** It counts only the water the pack kept, in 0.1 in (2.5 mm) steps at SNOTEL, so it is scored only on ` +
       `cold days with a pack of at least ${PACK_MIN_MM} mm, after QC.`,

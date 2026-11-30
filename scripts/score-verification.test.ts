@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BLEND, PACK_MIN_MM, ZERO, brier, buildPairs, categorical, continuous, coverage, isWet, loadRecords, observe, orderModels, parseSeriesFile,
-  phase4, quantitiesFor, reliability, renderReport, rowsFor, stationBlend, windowPairs, type Pair, type SeriesFile,
+  BLEND, PACK_MIN_MM, ZERO, brier, buildPairs, categorical, continuous, coverage, forecastFor, isWet, loadRecords, observe, orderModels,
+  parseSeriesFile, phase4, quantitiesFor, reliability, renderReport, rowsFor, stationBlend, windowFor, windowPairs, type Pair, type SeriesFile,
 } from './score-verification';
 
 const IFS = 'ecmwf_ifs025';
@@ -63,11 +63,25 @@ describe('loadRecords', () => {
   it('reads report windows (rep, record v 2) when a point has them, with the local-day ensemble as fallback', () => {
     const rep = { end: { tz: 'UTC', hour: 6 }, models: { [IFS]: { snow: [7, 3, 1], precip: [7, 3, 1], rain: [0, 0, 0] } } };
     const noEns = loadRecords([{ ...cycleRecord([slfPoint({ rep })]), v: 2 }]);
-    expect(noEns.days[0]).toMatchObject({ rep: true, models: { [IFS]: { snow: 7, precip: 7, rain: 0 } } });
-    expect(Object.keys(noEns.days[0].models)).toEqual([IFS]);
-    expect(noEns.days[0].ens?.snow?.p50).toBe(8);
+    expect(noEns.days[0]).toMatchObject({ rep: true, repModels: { [IFS]: { snow: 7, precip: 7, rain: 0 } } });
+    expect(noEns.days[0].models[IFS].snow).toBe(10); // the local day is kept beside it
+    const used = forecastFor(noEns.days[0], 'snow');
+    expect(used).toMatchObject({ rep: true, models: { [IFS]: { snow: 7 } } });
+    expect(Object.keys(used.models)).toEqual([IFS]);
+    expect(used.ens?.snow?.p50).toBe(8);
     const withEns = loadRecords([{ ...cycleRecord([slfPoint({ rep: { ...rep, ens: ensFields([5, 5, 5]) } })]), v: 2 }]);
-    expect(withEns.days[0].ens?.snow?.p50).toBe(5);
+    expect(forecastFor(withEns.days[0], 'snow').ens?.snow?.p50).toBe(5);
+  });
+
+  it("scores BC's gauge over the local day but its SWE over the report window", () => {
+    expect(windowFor('bc-3A20P', 'precip')).toBe('day');
+    expect(windowFor('bc-3A20P', 'swe')).toBe('rep');
+    expect(windowFor('ghcn-USC00456898', 'precip')).toBe('rep');
+    expect(windowFor('ms-FIO', 'snow')).toBe('rep');
+    const rep = { end: { tz: 'Etc/GMT+8', hour: 12 }, models: { [IFS]: { snow: [7, 3, 1], precip: [7, 3, 1], rain: [0, 0, 0] } } };
+    const [d] = loadRecords([{ ...cycleRecord([slfPoint({ id: 'bc-3A20P', rep })]), v: 2 }]).days;
+    expect(forecastFor(d, 'precip')).toMatchObject({ rep: false, models: { [IFS]: { precip: 9 } } });
+    expect(forecastFor(d, 'swe')).toMatchObject({ rep: true, models: { [IFS]: { precip: 7 } } });
   });
 
   it('assigns backfill leads to pseudo-runs issued `lead` days before the valid date', () => {
