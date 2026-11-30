@@ -6,10 +6,22 @@
  *
  * SNODAS_POINTS (below) are modelled pseudo-stations at the US resorts' own bands. They share the
  * station file format but are not in STATIONS: only the Snowpack tab offers them, as extra choices.
+ *
+ * VERIFY_POINTS (below) are observation sites used only by the verification scripts; no view shows them.
  */
 import { RESORTS, type BandKey } from './resorts';
 
 export type StationSource = 'SNOTEL' | 'ECCC' | 'BC-ASWS' | 'SLF' | 'MeteoSwiss' | 'SNODAS' | 'JMA';
+
+/**
+ * When a station's daily report window ends, for verification: report date R covers the 24 h ending at
+ * `hour` (wall clock in `tz`) on R. The verification record totals each local day D's forecast over the
+ * window ending on D + 1 as well (`rep`), so it lines up with the observation.
+ */
+export interface ReportEnd {
+  tz: string;
+  hour: number;
+}
 
 export interface StationDef {
   id: string;
@@ -34,6 +46,11 @@ export interface StationDef {
   modelled?: boolean;
   /** The point as it reads mid-sentence ("at Crystal mid-mountain"); modelled points only. */
   inText?: string;
+  /**
+   * Verification only: the report window, where it isn't the local day. Unset for SNOTEL (midnight PST, the
+   * local day from November to March), JMA (the JST day) and SLF (a daily value without a documented time).
+   */
+  reportEnd?: ReportEnd;
 }
 
 const SNOTEL_ATTR = 'USDA NRCS National Water and Climate Center (SNOTEL)';
@@ -113,6 +130,8 @@ export const STATIONS: StationDef[] = [
     lat: 50.1371, lon: -123.1029, elevation: 1017, swe: true,
     url: 'https://www.env.gov.bc.ca/wsd/data_searches/snow/asws/data/', attribution: BC_ATTR,
     dailyNote: 'Median of hourly readings per day (PST); record since 2018.',
+    // The change between two daily medians runs roughly noon to noon (PST).
+    reportEnd: { tz: 'Etc/GMT+8', hour: 12 },
   },
   {
     id: 'bc-3A25P', resortId: 'whistler', name: 'Squamish River Upper', source: 'BC-ASWS', sourceId: '3A25P',
@@ -120,6 +139,7 @@ export const STATIONS: StationDef[] = [
     url: 'https://www.env.gov.bc.ca/wsd/data_searches/snow/asws/data/', attribution: BC_ATTR,
     dailyNote: 'Median of hourly readings per day (PST); depth since 2003, SWE since 1989.',
     caveat: '36 km west of Whistler, in a wetter coastal drainage.',
+    reportEnd: { tz: 'Etc/GMT+8', hour: 12 },
   },
   {
     id: 'eccc-1101300', resortId: 'whistler', name: 'Callaghan Valley', source: 'ECCC', sourceId: '1101300',
@@ -146,6 +166,8 @@ export const STATIONS: StationDef[] = [
     url: 'https://www.meteoswiss.admin.ch/services-and-publications/applications/measurement-values.html',
     attribution: MS_ATTR,
     dailyNote: 'Manual observer reading at 06 UTC (Val de Bagnes); record since 2008, gaps on many days.',
+    // hns000d0 on date D is 06 UTC D → 06 UTC D + 1: report date D + 1.
+    reportEnd: { tz: 'UTC', hour: 6 },
   },
   // --- Niseko (the resort itself is added separately) ---
   {
@@ -203,3 +225,41 @@ export const snodasFor = (resortId: string) => SNODAS_POINTS.filter((s) => s.res
 
 /** The Snowpack tab's choices: the measurement stations (the default comes from these), then the modelled points. */
 export const snowpackChoicesFor = (resortId: string) => [...stationsFor(resortId), ...snodasFor(resortId)];
+
+// --- Verification-only observation points ---
+
+export const GHCN_ATTR = 'NOAA National Centers for Environmental Information, GHCN-Daily';
+
+/**
+ * Snow boards that verify forecasts but are not stations any view shows (not in STATIONS): NOAA co-op
+ * observers in GHCN-Daily, read by scripts/fetch-ghcn.ts into .cache/verification-obs/. Each reads its
+ * 24 h new snow, melted precipitation and depth once a day at `reportEnd` (NOAA HOMR's observation time).
+ * Forecasts for them come from scripts/backfill-verification.ts (Open-Meteo Previous Runs), not the snapshot.
+ */
+export interface VerifyPoint {
+  id: string;
+  resortId: string;
+  name: string;
+  source: 'GHCN-Daily';
+  /** GHCN-Daily station id. */
+  sourceId: string;
+  lat: number;
+  lon: number;
+  elevation: number;
+  reportEnd: ReportEnd;
+  attribution: string;
+  dailyNote: string;
+}
+
+export const VERIFY_POINTS: VerifyPoint[] = [
+  {
+    id: 'ghcn-USC00456898', resortId: 'crystal', name: 'Mount Rainier Paradise (co-op observer)', source: 'GHCN-Daily', sourceId: 'USC00456898',
+    lat: 46.7864, lon: -121.7422, elevation: 1651, reportEnd: { tz: 'America/Los_Angeles', hour: 8 }, attribution: GHCN_ATTR,
+    dailyNote: "Read at 08:00 local (since 2023-09-13). 90 m below Crystal's mid band, 25 km southwest of it on Mount Rainier's snowier south side.",
+  },
+  {
+    id: 'ghcn-USC00453859', resortId: 'snoqualmie', name: 'Hyak (co-op observer)', source: 'GHCN-Daily', sourceId: 'USC00453859',
+    lat: 47.3872, lon: -121.3925, elevation: 777, reportEnd: { tz: 'America/Los_Angeles', hour: 6 }, attribution: GHCN_ATTR,
+    dailyNote: "Read at 06:00 local. 120 m below Snoqualmie's base band, 2.7 km southeast of it.",
+  },
+];

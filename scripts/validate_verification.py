@@ -34,6 +34,9 @@ RESORT = re.compile(r'[a-z][a-z0-9-]{0,31}')
 POINT_ID = re.compile(r'[A-Za-z0-9-]{1,40}')
 MODEL_ID = re.compile(r'[a-z0-9_]{1,48}')
 TZ = re.compile(r'[A-Za-z_]+(/[A-Za-z_+-]+){0,2}')
+# Report windows may also use a fixed offset (Etc/GMT+8 is PST all year).
+REP_TZ = re.compile(r'UTC|Etc/GMT[+-]\d{1,2}|[A-Za-z_]+(/[A-Za-z_+-]+){0,2}')
+VERSIONS = (1, 2)    # 2 added `rep` (report-window amounts) at station points
 
 DAYS = 10            # cycle records: local days 1-10
 LEADS = 7            # backfill records: previous_day1..7
@@ -150,6 +153,26 @@ def ensemble(obj, n, t, where):
     chances(win['pge'], w, t, f'{where}.win.pge')
 
 
+REP_FIELDS = ('snow', 'precip', 'rain')
+
+
+def report(obj, n, t, where, with_ens):
+    """Amounts over a station's report window: per model, and (cycle records) the ensemble's quantiles and chances."""
+    keys(obj, ('end', 'models'), ('ens',) if with_ens else (), where)
+    keys(obj['end'], ('tz', 'hour'), (), f'{where}.end')
+    text(obj['end']['tz'], REP_TZ, f'{where}.end.tz')
+    h = obj['end']['hour']
+    need(isinstance(h, int) and not isinstance(h, bool) and 0 <= h <= 23, f'{where}.end.hour: {h!r}')
+    need(obj['models'], f'{where}.models: empty')
+    models(obj['models'], n, f'{where}.models', REP_FIELDS)
+    if 'ens' in obj:
+        e = obj['ens']
+        keys(e, ('snow', 'precip', 'pge'), (), f'{where}.ens')
+        quantiles(e['snow'], n, 500, f'{where}.ens.snow')
+        quantiles(e['precip'], n, 1500, f'{where}.ens.precip')
+        chances(e['pge'], n, t, f'{where}.ens.pge')
+
+
 WPC_DAYS = 3
 WPC_THRESHOLDS = 3
 WPC_STAMP = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z')
@@ -192,7 +215,7 @@ def point_head(p, where):
 
 def check_cycle(rec, stem):
     keys(rec, ('v', 'kind', 'cycle', 'generatedAt', 'thresholdsCm', 'runs', 'lagging', 'points', 'skipped'), (), 'record')
-    need(rec['v'] == 1 and rec['kind'] == 'cycle', 'record: unsupported version or kind')
+    need(rec['v'] in VERSIONS and rec['kind'] == 'cycle', 'record: unsupported version or kind')
     need(rec['cycle'] == stem, f'record: cycle {rec["cycle"]!r} does not match the file name')
     text(rec['generatedAt'], STAMP, 'generatedAt')
     th = rec['thresholdsCm']
@@ -212,7 +235,7 @@ def check_cycle(rec, stem):
     seen = set()
     for i, p in enumerate(rec['points']):
         where = f'points[{i}]'
-        keys(p, ('resort', 'kind', 'id', 'lat', 'lon', 'elev', 'tz', 'days', 'models', 'ens'), ('blend', 'nbm', 'wpc'), where)
+        keys(p, ('resort', 'kind', 'id', 'lat', 'lon', 'elev', 'tz', 'days', 'models', 'ens'), ('blend', 'nbm', 'wpc', 'rep'), where)
         point_head(p, where)
         need((p['resort'], p['id']) not in seen, f'{where}: duplicate point')
         seen.add((p['resort'], p['id']))
@@ -228,6 +251,9 @@ def check_cycle(rec, stem):
             wpc(p['wpc'], f'{where}.wpc')
         models(p['models'], DAYS, f'{where}.models')
         ensemble(p['ens'], DAYS, t, f'{where}.ens')
+        if 'rep' in p:
+            need(rec['v'] >= 2 and p['kind'] == 'station', f'{where}: only version 2 station points have rep')
+            report(p['rep'], DAYS, t, f'{where}.rep', with_ens=True)
     need(isinstance(rec['skipped'], list) and len(rec['skipped']) <= MAX_POINTS, 'skipped')
     for i, s in enumerate(rec['skipped']):
         keys(s, ('resort', 'id', 'reason'), (), f'skipped[{i}]')
@@ -238,7 +264,7 @@ def check_cycle(rec, stem):
 
 def check_backfill(rec, stem):
     keys(rec, ('v', 'kind', 'date', 'generatedAt', 'source', 'leads', 'points'), (), 'record')
-    need(rec['v'] == 1 and rec['kind'] == 'backfill', 'record: unsupported version or kind')
+    need(rec['v'] in VERSIONS and rec['kind'] == 'backfill', 'record: unsupported version or kind')
     need(rec['date'] == stem, f'record: date {rec["date"]!r} does not match the file name')
     text(rec['date'], DATE, 'date')
     text(rec['generatedAt'], STAMP, 'generatedAt')
@@ -248,11 +274,14 @@ def check_backfill(rec, stem):
     seen = set()
     for i, p in enumerate(rec['points']):
         where = f'points[{i}]'
-        keys(p, ('resort', 'kind', 'id', 'lat', 'lon', 'elev', 'tz', 'models'), (), where)
+        keys(p, ('resort', 'kind', 'id', 'lat', 'lon', 'elev', 'tz', 'models'), ('rep',), where)
         point_head(p, where)
         need((p['resort'], p['id']) not in seen, f'{where}: duplicate point')
         seen.add((p['resort'], p['id']))
         models(p['models'], LEADS, f'{where}.models', ('snow', 'precip', 'rain', 'tmin', 'tmax'))
+        if 'rep' in p:
+            need(rec['v'] >= 2, f'{where}: only version 2 records have rep')
+            report(p['rep'], LEADS, 0, f'{where}.rep', with_ens=False)
 
 
 def load(path):

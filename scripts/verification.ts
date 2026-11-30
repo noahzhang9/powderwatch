@@ -14,12 +14,18 @@
  * and snow level go through the same physics as the site (`deriveModel`, `deriveMembers`), and days use
  * `forecast.toDaily`'s convention. Stored metric: cm, mm, °C, m; chances 0–1.
  *
+ * Stations whose daily report doesn't cover the local day (`StationDef.reportEnd`: MeteoSwiss's 06 UTC
+ * reading, BC's daily medians, the co-op boards) also get `rep`: each model's snow, precipitation and rain,
+ * and the ensemble's quantiles and chances, over the 24 h report window paired with each local day.
+ *
+ * Version 2 added `rep`; the archive keeps version 1 records as they were written.
+ *
  * scripts/validate_verification.py validates and re-serialises these files before they are committed to the
  * `data/verification` branch; keep the two in step (scripts/verification.test.ts runs the validator on a record).
  */
 import { ENSEMBLES, MODELS, NBM } from '../src/config/models';
 import { RESORTS, type Resort } from '../src/config/resorts';
-import { stationsFor, type StationDef } from '../src/config/stations';
+import { stationsFor, type ReportEnd } from '../src/config/stations';
 import {
   CHANCE_HORIZONS_H, CHANCE_THRESHOLDS_CM, alignMembers, deriveMembers, probabilityAtLeast, windowQuantiles, windowTotals,
   type MemberSeries,
@@ -33,12 +39,12 @@ import {
   type Point, type Profiles, type RunMeta,
 } from '../src/lib/openmeteo';
 import { SCENARIO_MODELS, hasData, metaIdOf, midBand, pointOf } from '../src/lib/requests';
-import { round } from '../src/lib/stats';
-import { addDays, localDate, localMidnightUnix } from '../src/lib/time';
+import { isNum, round, type Series } from '../src/lib/stats';
+import { addDays, localDate, localMidnightUnix, localParts } from '../src/lib/time';
 import type { WpcCategory, WpcFile, WpcPeriod } from '../src/lib/wpc';
 import { midSurfaceUrl, servedDates, snowpackRequests } from './snapshot-plan';
 
-export const RECORD_VERSION = 1;
+export const RECORD_VERSION = 2;
 /** Local days 1–10 after the cycle. */
 export const RECORD_DAYS = 10;
 /** The "Chance of snow totals" thresholds in the default (imperial) units, cm. */
@@ -137,6 +143,14 @@ export interface EnsembleFields {
   win: { days: number[]; snow: Quantiles; pge: Vals[] };
 }
 
+/** Amounts over a station's report window: entry i is the 24 h ending at `end.hour` on the day after local day i. */
+export interface ReportFields {
+  end: ReportEnd;
+  models: Record<string, Required<Pick<Fields, 'snow' | 'precip' | 'rain'>>>;
+  /** Cycle records with ensembles: snowfall and precipitation quantiles, and the chance of each threshold. */
+  ens?: { snow: Quantiles; precip: Quantiles; pge: Vals[] };
+}
+
 export interface PointRecord {
   resort: string;
   kind: 'mid' | 'station';
@@ -157,6 +171,8 @@ export interface PointRecord {
    * ≥ 4/8/12 in, cat[day − 1][threshold], with each WPC day's 24 h period. As fetched in this run.
    */
   wpc?: { days: (WpcPeriod | null)[]; cat: (WpcCategory | null)[][] };
+  /** Station points with a report window other than the local day (see ReportFields). */
+  rep?: ReportFields;
 }
 
 export type SkipReason = 'no-projection' | 'not-in-snapshot';
@@ -218,19 +234,75 @@ function dailyFields(rows: DailyRow[], days: string[], tz: string, opts: { rain?
   return out;
 }
 
+const quant = (): Quantiles => ({ p10: [], p50: [], p90: [] });
+const push = (q: Quantiles, v: (number | null)[]) => {
+  q.p10.push(r1(v[0]));
+  q.p50.push(r1(v[1]));
+  q.p90.push(r1(v[2]));
+};
+const chances = (ws: ReturnType<typeof windowTotals>) => RECORD_THRESHOLDS_CM.map((t) => r3(probabilityAtLeast(ws, t)));
+
+/** Unix time of `hour`:00 on the wall clock in `tz` on `iso` (whole-hour offsets). */
+export function localTimeUnix(iso: string, hour: number, tz: string): number {
+  const t0 = midnight(iso, tz) + hour * 3600;
+  // A DST change between midnight and `hour` moves the wall clock by an hour.
+  for (const t of [t0, t0 - 3600, t0 + 3600]) {
+    const p = localParts(t, tz);
+    if (p.date === iso && p.hour === hour) return t;
+  }
+  return t0;
+}
+
+/** The report window paired with local day `day`: [start, end) in unix s, ending at `end.hour` on the next day. */
+export const reportWindow = (day: string, end: ReportEnd): [number, number] =>
+  [localTimeUnix(day, end.hour, end.tz), localTimeUnix(addDays(day, 1), end.hour, end.tz)];
+
+/**
+ * Sum of an hourly series over (from, to], each value being the hour that ends at its time (`toDaily`'s
+ * convention); null unless precipitation covers every hour of the window, as a day counts only when whole.
+ */
+function windowSum(time: number[], s: Series, precip: Series, from: number, to: number): number | null {
+  let total = 0;
+  let seen = false;
+  let covered = 0;
+  for (let i = 0; i < time.length; i++) {
+    if (time[i] <= from || time[i] > to) continue;
+    if (isNum(precip[i])) covered++;
+    if (isNum(s[i])) {
+      total += s[i] as number;
+      seen = true;
+    }
+  }
+  return covered === Math.round((to - from) / 3600) && seen ? total : null;
+}
+
+function reportModels(models: Pick<DerivedHourly, 'model' | 'time' | 'snowCm' | 'precip' | 'rainMm'>[], days: string[], end: ReportEnd): ReportFields['models'] {
+  const windows = days.map((d) => reportWindow(d, end));
+  return Object.fromEntries(models.map((m) => {
+    const col = (s: Series) => windows.map(([a, b]) => r1(windowSum(m.time, s, m.precip, a, b)));
+    return [m.model.id, { snow: col(m.snowCm), precip: col(m.precip), rain: col(m.rainMm) }];
+  }));
+}
+
+function reportEnsemble(time: number[], members: MemberSeries[], days: string[], end: ReportEnd): ReportFields['ens'] {
+  if (!members.length) return undefined;
+  const out = { snow: quant(), precip: quant(), pge: [] as Vals[] };
+  for (const d of days) {
+    const [a, b] = reportWindow(d, end);
+    const ws = windowTotals(time, members, a, b, 'snowCm');
+    push(out.snow, windowQuantiles(ws, [0.1, 0.5, 0.9]));
+    push(out.precip, windowQuantiles(windowTotals(time, members, a, b, 'precip'), [0.1, 0.5, 0.9]));
+    out.pge.push(chances(ws));
+  }
+  return out;
+}
+
 function ensembleFields(time: number[], members: MemberSeries[], ids: string[], days: string[], tz: string): EnsembleFields | null {
   if (!members.length) return null;
-  const quant = (): Quantiles => ({ p10: [], p50: [], p90: [] });
-  const push = (q: Quantiles, v: (number | null)[]) => {
-    q.p10.push(r1(v[0]));
-    q.p50.push(r1(v[1]));
-    q.p90.push(r1(v[2]));
-  };
   const out: EnsembleFields = {
     ensembles: ids, members: members.length, centres: [], snow: quant(), precip: quant(), pge: [],
     win: { days: RECORD_WINDOWS_D, snow: quant(), pge: [] },
   };
-  const chances = (ws: ReturnType<typeof windowTotals>) => RECORD_THRESHOLDS_CM.map((t) => r3(probabilityAtLeast(ws, t)));
   for (const d of days) {
     const from = midnight(d, tz);
     const to = midnight(addDays(d, 1), tz);
@@ -318,10 +390,12 @@ export function buildVerificationRecord(input: RecordInput): VerificationRecord 
       const pt = pointOf(st);
       const models = parseSurface(input.json(req.scenario)!, SCENARIO_MODELS).filter(hasData).map((s) => deriveModel(s, profiles));
       const ens = loadMembers(input.json, req.ensembles, pt);
+      const repEns = st.reportEnd ? reportEnsemble(ens.time, ens.members, days, st.reportEnd) : undefined;
       points.push({
         ...base, kind: 'station', id: st.id, lat: st.lat, lon: st.lon, elev: st.elevation,
         models: modelFields(models, days, r.tz),
         ens: ensembleFields(ens.time, ens.members, ens.ids, days, r.tz),
+        ...(st.reportEnd ? { rep: { end: st.reportEnd, models: reportModels(models, days, st.reportEnd), ...(repEns ? { ens: repEns } : {}) } } : {}),
       });
     }
   }
@@ -362,35 +436,57 @@ export interface BackfillRecord {
   generatedAt: string;
   source: 'open-meteo-previous-runs';
   leads: number[];
-  points: (Omit<PointRecord, 'days' | 'blend' | 'models' | 'ens' | 'kind'> & { kind: 'station'; models: Record<string, LeadFields> })[];
+  points: (Omit<PointRecord, 'days' | 'blend' | 'models' | 'ens' | 'kind' | 'rep'> & {
+    kind: 'station';
+    models: Record<string, LeadFields>;
+    /** By lead, like `models`: the report window paired with `date` (see ReportFields). */
+    rep?: Omit<ReportFields, 'ens'>;
+  })[];
+}
+
+/** A station or verification point to backfill: where it is, and its report window if not the local day. */
+export interface BackfillPoint {
+  id: string;
+  lat: number;
+  lon: number;
+  elevation: number;
+  reportEnd?: ReportEnd;
 }
 
 export function buildBackfillRecords(input: {
   generatedAtS: number;
   dates: string[];
-  stations: { resort: Resort; station: StationDef; json: OmResponse }[];
+  stations: { resort: Resort; station: BackfillPoint; json: OmResponse }[];
 }): BackfillRecord[] {
   const byDate = new Map<string, BackfillRecord['points']>(input.dates.map((d) => [d, []]));
+  const n = PREVIOUS_RUN_LEADS.length;
+  const empty = () => Array(n).fill(null);
   for (const { resort: r, station: st, json } of input.stations) {
     const models: Record<string, Record<string, LeadFields>> = Object.fromEntries(input.dates.map((d) => [d, {}]));
+    const rep: Record<string, ReportFields['models']> = Object.fromEntries(input.dates.map((d) => [d, {}]));
     for (const lead of PREVIOUS_RUN_LEADS) {
       for (const m of parsePreviousRuns(json, SCENARIO_MODELS, lead).filter(hasData).map((s) => deriveModel(s))) {
         const rows = toDaily(m, r.tz);
-        input.dates.forEach((d) => {
+        const windows = st.reportEnd ? reportModels([m], input.dates, st.reportEnd)[m.model.id] : null;
+        input.dates.forEach((d, i) => {
           const f = dailyFields(rows, [d], r.tz, { levels: false });
-          const at = (models[d][m.model.id] ??= {
-            snow: Array(PREVIOUS_RUN_LEADS.length).fill(null), precip: Array(PREVIOUS_RUN_LEADS.length).fill(null),
-            rain: Array(PREVIOUS_RUN_LEADS.length).fill(null), tmin: Array(PREVIOUS_RUN_LEADS.length).fill(null),
-            tmax: Array(PREVIOUS_RUN_LEADS.length).fill(null),
-          });
+          const at = (models[d][m.model.id] ??= { snow: empty(), precip: empty(), rain: empty(), tmin: empty(), tmax: empty() });
           for (const k of ['snow', 'precip', 'rain', 'tmin', 'tmax'] as const) at[k]![lead - 1] = f[k]![0];
+          if (windows) {
+            const w = (rep[d][m.model.id] ??= { snow: empty(), precip: empty(), rain: empty() });
+            for (const k of ['snow', 'precip', 'rain'] as const) w[k][lead - 1] = windows[k][i];
+          }
         });
       }
     }
     for (const d of input.dates) {
       const ms = Object.fromEntries(Object.entries(models[d]).filter(([, f]) => f.precip.some((v) => v != null)));
       if (!Object.keys(ms).length) continue;
-      byDate.get(d)!.push({ resort: r.id, kind: 'station', id: st.id, lat: st.lat, lon: st.lon, elev: st.elevation, tz: r.tz, models: ms });
+      const rs = Object.fromEntries(Object.entries(rep[d]).filter(([, f]) => f.precip.some((v) => v != null)));
+      byDate.get(d)!.push({
+        resort: r.id, kind: 'station', id: st.id, lat: st.lat, lon: st.lon, elev: st.elevation, tz: r.tz, models: ms,
+        ...(st.reportEnd && Object.keys(rs).length ? { rep: { end: st.reportEnd, models: rs } } : {}),
+      });
     }
   }
   const generatedAt = new Date(input.generatedAtS * 1000).toISOString().replace(/\.\d+Z$/, 'Z');

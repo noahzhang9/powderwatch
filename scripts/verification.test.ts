@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ENSEMBLES, MODELS, NBM } from '../src/config/models';
 import { RESORTS, type Resort } from '../src/config/resorts';
-import { STATIONS } from '../src/config/stations';
+import { STATIONS, VERIFY_POINTS } from '../src/config/stations';
 import type { StationFile } from '../src/lib/obs';
 import { PREVIOUS_RUN_LEADS, previousRunsUrl, type OmResponse, type RunMeta } from '../src/lib/openmeteo';
 import { splitPrecip } from '../src/lib/physics';
@@ -16,7 +16,7 @@ import type { WpcFile } from '../src/lib/wpc';
 import { snowpackRequests } from './snapshot-plan';
 import {
   CYCLE_HOURS, CYCLE_MODELS, RECORD_DAYS, RECORD_THRESHOLDS_CM, buildBackfillRecords, buildVerificationRecord, chooseCycle, cycleModels, cycleOf,
-  firstDay, recordFileName,
+  firstDay, localTimeUnix, recordFileName, reportWindow,
 } from './verification';
 
 const T = (iso: string) => Date.parse(iso) / 1000;
@@ -296,6 +296,59 @@ describe('backfill records', () => {
     expect(recs[0].leads).toEqual(PREVIOUS_RUN_LEADS);
     expect(p.models.gfs_global.snow).toEqual(Array(7).fill(Math.round(24 * SNOW_PER_H * 10) / 10));
     expect(p.models.icon_global.precip).toEqual([24, 24, 24, 24, 24, 24, null]);
+    expect(p.rep).toBeUndefined(); // SNOTEL: the local day is its report window
+  });
+
+  it('total a co-op board over its own report window, by lead', () => {
+    const paradise = VERIFY_POINTS.find((p) => p.id === 'ghcn-USC00456898')!;
+    const json = fakePreviousRuns(previousRunsUrl(pointOf(paradise), SCENARIO_MODELS, CRYSTAL.tz, '2026-11-17', '2026-11-19'));
+    const [rec] = buildBackfillRecords({ generatedAtS: NOW_S, dates: ['2026-11-17'], stations: [{ resort: CRYSTAL, station: paradise, json }] });
+    const p = rec.points[0];
+    expect(p).toMatchObject({ resort: 'crystal', id: 'ghcn-USC00456898', elev: 1651 });
+    expect(p.rep!.end).toEqual({ tz: 'America/Los_Angeles', hour: 8 });
+    expect(p.rep!.models.gfs_global.precip).toEqual(Array(7).fill(24));
+    expect(p.rep!.models.icon_global.precip).toEqual([24, 24, 24, 24, 24, 24, null]);
+    expect(Object.keys(p.rep!.models[SCENARIO_MODELS[0]])).toEqual(['snow', 'precip', 'rain']);
+  });
+});
+
+describe('report windows', () => {
+  it('end at the wall-clock hour, across a DST change', () => {
+    // 2026-11-01: PDT ends at 02:00, so 08:00 PST is 16:00 UTC; the window paired with Oct 31 runs 25 h.
+    expect(localTimeUnix('2026-11-01', 8, 'America/Los_Angeles')).toBe(T('2026-11-01T16:00:00Z'));
+    const [a, b] = reportWindow('2026-10-31', { tz: 'America/Los_Angeles', hour: 8 });
+    expect([a, b]).toEqual([T('2026-10-31T15:00:00Z'), T('2026-11-01T16:00:00Z')]);
+    expect(reportWindow('2026-11-21', { tz: 'UTC', hour: 6 })).toEqual([T('2026-11-21T06:00:00Z'), T('2026-11-22T06:00:00Z')]);
+  });
+
+  // Snow falls only in the five hours to 06 UTC on 2026-11-22: local day 2 at Verbier, but the
+  // MeteoSwiss window paired with day 1 (06 UTC Nov 21 → 06 UTC Nov 22).
+  const burst = (u: string) => {
+    const d = fakeResponse(u);
+    const time = d.hourly.time as number[];
+    const on = (t: number) => t > T('2026-11-22T01:00:00Z') && t <= T('2026-11-22T06:00:00Z');
+    for (const k of Object.keys(d.hourly)) if (k.startsWith('precipitation')) d.hourly[k] = time.map((t) => (on(t) ? P_MM : 0));
+    return d;
+  };
+  const obs = { 'ms-FIO': station('ms-FIO', 1), 'slf-ATT2': station('slf-ATT2', 1) };
+  const rec = buildVerificationRecord({ nowS: NOW_S, meta: allAt('2026-11-20T00:00Z'), obs, json: burst, resorts: [VERBIER] })!;
+  const fio = rec.points.find((p) => p.id === 'ms-FIO')!;
+
+  it("total MeteoSwiss's station over its 06 UTC reading, beside the local days", () => {
+    expect(rec.v).toBe(2);
+    expect(fio.days.slice(0, 2)).toEqual(['2026-11-21', '2026-11-22']);
+    expect(fio.models.gfs_global.precip.slice(0, 2)).toEqual([0, 5]);
+    expect(fio.rep!.end).toEqual({ tz: 'UTC', hour: 6 });
+    expect(fio.rep!.models.gfs_global.precip.slice(0, 2)).toEqual([5, 0]);
+    expect(fio.rep!.models.gfs_global.snow[0]).toBeCloseTo(5 * SNOW_PER_H, 1);
+    expect(fio.rep!.ens!.precip.p50.slice(0, 2)).toEqual([5, 0]);
+    expect(fio.ens!.precip.p50.slice(0, 2)).toEqual([0, 5]);
+    expect(fio.rep!.ens!.pge[0]).toEqual([1, 0, 0, 0, 0]);
+  });
+
+  it('leave stations whose report is the local day as they were', () => {
+    expect(rec.points.find((p) => p.id === 'slf-ATT2')!.rep).toBeUndefined();
+    expect(rec.points.find((p) => p.kind === 'mid')!.rep).toBeUndefined();
   });
 });
 
@@ -341,6 +394,34 @@ describe.skipIf(!python)('validate_verification.py', () => {
     expect(res.status).toBe(0);
   });
 
+  const verbier = () => buildVerificationRecord({
+    nowS: NOW_S, meta: allAt('2026-11-20T00:00Z'), obs: { 'ms-FIO': station('ms-FIO', 1) }, json: fakeResponse, resorts: [VERBIER],
+  })!;
+  const repOf = (r: Record<string, unknown>) => (r.points as { rep?: Record<string, unknown> }[]).find((p) => p.rep)!.rep!;
+
+  it('accepts report windows, and version 1 records already in the archive', () => {
+    const v = verbier();
+    expect(run('--check', write(recordFileName(v), JSON.stringify(v))).stderr).toBe('');
+    const v1 = JSON.parse(JSON.stringify(v));
+    v1.v = 1;
+    for (const p of v1.points) delete p.rep;
+    expect(run('--check', write(recordFileName(v1), JSON.stringify(v1))).status).toBe(0);
+  });
+
+  it.each([
+    ['a report window in a version 1 record', (r: Record<string, unknown>) => (r.v = 1)],
+    ['a report window ending at hour 24', (r: Record<string, unknown>) => ((repOf(r).end as { hour: number }).hour = 24)],
+    ['a report window in an odd time zone', (r: Record<string, unknown>) => ((repOf(r).end as { tz: string }).tz = 'Etc/GMT+8; rm')],
+    ['a report window with a temperature', (r: Record<string, unknown>) => ((repOf(r).models as Record<string, Record<string, unknown>>).gfs_global.tmin = Array(10).fill(0))],
+  ])('rejects %s', (_label, f) => {
+    const v = verbier();
+    const r = JSON.parse(JSON.stringify(v));
+    f(r);
+    const res = run('--check', write(recordFileName(v), JSON.stringify(r)));
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/^rejected: /);
+  });
+
   it('accepts what the builder writes for a resort that shows JMA models', () => {
     const r = buildWithJma();
     const res = run('--check', write(recordFileName(r), JSON.stringify(r)));
@@ -364,8 +445,8 @@ describe.skipIf(!python)('validate_verification.py', () => {
   });
 
   it('rejects NaN literals, duplicate keys and unexpected names', () => {
-    expect(run('--check', write(recordFileName(rec), JSON.stringify(rec).replace('"v":1', '"v":NaN'))).status).toBe(1);
-    expect(run('--check', write(recordFileName(rec), JSON.stringify(rec).replace('"v":1', '"v":1,"v":1'))).status).toBe(1);
+    expect(run('--check', write(recordFileName(rec), JSON.stringify(rec).replace('"v":2', '"v":NaN'))).status).toBe(1);
+    expect(run('--check', write(recordFileName(rec), JSON.stringify(rec).replace('"v":2', '"v":2,"v":2'))).status).toBe(1);
     expect(run('--check', write('2026-11-20T00Z.json.sh', JSON.stringify(rec))).status).toBe(1);
     expect(run('--check', write('2026-11-20T24Z.json', JSON.stringify(rec))).status).toBe(1);
   });
