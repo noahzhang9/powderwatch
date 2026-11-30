@@ -83,6 +83,8 @@ export interface Candidate {
   twHalf: number;
   /** Multiplies the snow-to-liquid ratio. */
   slrScale: number;
+  /** Caps the snow-to-liquid ratio (a floor on fresh-snow density); none if unset. */
+  slrCap?: number;
 }
 
 export const CURRENT: Candidate = { name: 'current', tOffset: () => 0, twMid: PHASE_TW_MID, twHalf: PHASE_TW_HALF_WIDTH, slrScale: 1 };
@@ -96,7 +98,8 @@ export function splitWith(precipMm: number, tC: number, rhPct: number, c: Candid
   const hi = c.twMid + c.twHalf;
   const frac = tw <= lo ? 1 : tw >= hi ? 0 : (hi - tw) / (hi - lo);
   const snowWater = precipMm * frac;
-  return { snowCm: (snowWater * snowToLiquidRatio(t) * c.slrScale) / 10, rainMm: precipMm - snowWater };
+  const slr = Math.min(snowToLiquidRatio(t) * c.slrScale, c.slrCap ?? Infinity);
+  return { snowCm: (snowWater * slr) / 10, rainMm: precipMm - snowWater };
 }
 
 /** An elevation ramp: `perKm` °C for each km above `fromM`. */
@@ -113,6 +116,7 @@ export function candidates(): Candidate[] {
     for (const half of [0.5, 1, 1.5]) out.push({ ...base, name: `phase Tw ${mid} ± ${half}`, twMid: mid, twHalf: half });
   }
   for (const s of [0.75, 0.8, 0.85, 0.9, 0.95, 1.05]) out.push({ ...base, name: `ratio ×${s}`, slrScale: s });
+  for (const cap of [8, 8.5, 9, 9.5, 10, 10.5, 11, 12]) out.push({ ...base, name: `ratio capped at ${cap}`, slrCap: cap });
   for (const k of [0.5, 1, 1.5, 2]) {
     for (const s of [0.85, 0.9, 0.95]) {
       for (const mid of [0.75, 1, 1.25]) {
@@ -266,6 +270,43 @@ export const csiObjective = (scores: StationScore[]) => {
   return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN;
 };
 
+/**
+ * SWE gain at a SNOTEL station under a candidate: the blend's solid water (precipitation − rain) over each
+ * local day against the observed gain on cold days with a pack (scripts/score-verification.ts `observe`).
+ * `nearFreezing` keeps only days with a mean temperature from −3 to 0 °C, where the phase matters most.
+ */
+export function scoreSwe(p: CalPoint, models: Hourly[], f: SeriesFile | null, from: string, to: string, c: Candidate, nearFreezing = false) {
+  let n = 0;
+  let ae = 0;
+  let sumFc = 0;
+  let sumObs = 0;
+  for (let i = 0; i <= daysBetween(from, to); i++) {
+    const date = addDays(from, i);
+    if (nearFreezing) {
+      const t = valueAt(f, 'tavgC', date);
+      if (t == null || t < -3 || t > 0) continue;
+    }
+    const [a, b] = dayWindow(p, date);
+    const solid: Record<string, number> = {};
+    const rain: Record<string, number> = {};
+    for (const m of models) {
+      const w = windowSnow(m, a, b, c, p.elevation);
+      if (!w) continue;
+      solid[m.modelId] = w.precipMm - w.rainMm;
+      rain[m.modelId] = w.rainMm;
+    }
+    const fc = stationBlend(solid);
+    if (fc == null) continue;
+    const o = observe(p.id, date, 'swe', f, stationBlend(rain));
+    if (typeof o !== 'number') continue;
+    n++;
+    ae += Math.abs(fc - o);
+    sumFc += fc;
+    sumObs += o;
+  }
+  return { n, absErr: ae, sumFc, sumObs };
+}
+
 // ---------------------------------------------------------------- I/O
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -399,6 +440,41 @@ async function main() {
     r.c.name, fx(both(objective, r), 3), fx(both(biasObjective, r), 3), fx(both(csiObjective, r), 3),
     ...boards.map((b) => SEASONS.map((x) => fx(r.by[x.name].find((y) => y.id === b.id)!.ratio)).join(' / ')),
   ])), '');
+
+  // Washington only: the co-op boards, every candidate, fit one season and test the other on all three scores.
+  out.push('## Washington co-op boards: fit on one season, test on the other', '',
+    'For each direction, the three best candidates on the fit season\'s MAE score, and the current physics, scored on the test season: MAE score, bias score, CSI, then Paradise and Hyak Σfc ÷ Σobs and forecast ratio.', '');
+  const wa = (r: (typeof results)[number], season: string) => r.by[season].filter((x) => coop.includes(x.id));
+  const waRows: string[][] = [];
+  for (const [fit, test] of [[SEASONS[0].name, SEASONS[1].name], [SEASONS[1].name, SEASONS[0].name]]) {
+    const ranked = [...results].sort((a, b) => objective(wa(a, fit)) - objective(wa(b, fit)));
+    for (const r of [current, ...ranked.filter((x) => x !== current).slice(0, 3), ...results.filter((x) => x.c.slrCap === 10)]) {
+      const t = wa(r, test);
+      const par = t.find((x) => x.id === coop[0])!;
+      const hy = t.find((x) => x.id === coop[1])!;
+      waRows.push([`${fit} → ${test}`, r.c.name, fx(objective(t), 3), fx(biasObjective(t), 3), fx(csiObjective(t), 3),
+        `${fx(par.ratio)} / ${fx(par.fcSlr, 1)} (obs ${fx(par.obsSlr, 1)})`, `${fx(hy.ratio)} / ${fx(hy.fcSlr, 1)} (obs ${fx(hy.obsSlr, 1)})`]);
+    }
+  }
+  out.push(table(['Fit → test', 'Candidate', 'MAE score', 'Bias score', 'CSI', `${coop[0]} Σfc÷Σobs / ratio`, `${coop[1]} Σfc÷Σobs / ratio`], waRows), '');
+
+  // SWE gain at the SNOTEL stations: not used in the fit, so a check on it.
+  const sweCands = [current, ...shortlist.filter((r) => r !== current && r.c.slrScale === 1 && r.c.twMid === CURRENT.twMid)];
+  out.push('## SWE gain at the SNOTEL stations (not used in the fit; blend, day 1, both seasons)', '',
+    'Cold days with a pack, after QC, as in the verification report; then only the days with a mean temperature from −3 to 0 °C. MAE (mm) and Σfc ÷ Σobs.', '');
+  const sweRows: string[][] = [];
+  for (const p of CAL_POINTS.filter((x) => x.role === 'temperature')) {
+    for (const near of [false, true]) {
+      const cells = sweCands.map((r) => {
+        const t = SEASONS.map((sn) => scoreSwe(p, data.get(`${p.id}|${sn.name}`) ?? [], files.get(p.id) ?? null, sn.from, sn.to, r.c, near))
+          .reduce((x, y) => ({ n: x.n + y.n, absErr: x.absErr + y.absErr, sumFc: x.sumFc + y.sumFc, sumObs: x.sumObs + y.sumObs }));
+        return t.n ? `${fx(t.absErr / t.n)} / ${fx(t.sumObs > 0 ? t.sumFc / t.sumObs : null)}` : '–';
+      });
+      const n = SEASONS.reduce((x, sn) => x + scoreSwe(p, data.get(`${p.id}|${sn.name}`) ?? [], files.get(p.id) ?? null, sn.from, sn.to, CURRENT, near).n, 0);
+      sweRows.push([p.id, `${p.elevation} m`, near ? '−3…0 °C' : 'all cold', String(n), ...cells]);
+    }
+  }
+  out.push(table(['Station', 'Elev.', 'Days', 'n', ...sweCands.map((r) => `${r.c.name}: MAE / Σfc÷Σobs`)], sweRows), '');
 
   // Temperature: the blend's daily mean (local day) against SNOTEL's TAVG.
   out.push('## Forecast temperature against SNOTEL (blend, day 1, daily mean − TAVG, °C)', '');

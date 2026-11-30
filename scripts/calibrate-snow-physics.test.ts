@@ -29,6 +29,13 @@ describe('snow physics calibration', () => {
     expect(splitWith(1, 0.5, 90, { ...CURRENT, tOffset: r }, 1650).rainMm).toBeGreaterThan(splitWith(1, 0.5, 90, CURRENT, 1650).rainMm);
   });
 
+  it('caps the snow ratio without touching the rain/snow split', () => {
+    const capped = splitWith(1, -8, 90, { ...CURRENT, slrCap: 10 }, 1500);
+    expect(capped.snowCm).toBeCloseTo(1, 12); // 1 mm at 10:1
+    expect(capped.rainMm).toBe(splitWith(1, -8, 90, CURRENT, 1500).rainMm);
+    expect(splitWith(1, 0, 90, { ...CURRENT, slrCap: 10 }, 1500).snowCm).toBeCloseTo(splitWith(1, 0, 90, CURRENT, 1500).snowCm, 12); // 8.4:1, under the cap
+  });
+
   it('totals a window only when every hour has inputs', () => {
     const h = hours(24, -5);
     expect(windowSnow(h, T0, T0 + 24 * 3600, CURRENT, 1500)!.precipMm).toBe(24);
