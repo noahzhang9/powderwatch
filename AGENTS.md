@@ -29,6 +29,8 @@ npm run fetch:ghcn     # NOAA co-op boards (GHCN-Daily via NCEI) → .cache/veri
 npm run score:verification -- --archive ../powderwatch-verification --archive .cache/verification-backfill \
   --obs public/data/obs --coop .cache/verification-obs --out verification.md   # verification report; local files only
 npx tsx scripts/backtest-snowpack.ts   # snowpack calibration against SNOTEL (~2 min, uses ERA5 via Open-Meteo)
+npx tsx scripts/calibrate-snow-physics.ts --obs <dir> --coop .cache/verification-obs   # snow ratio/phase/temperature candidates vs the boards,
+                       # fit on one season, tested on the other (~550 weighted calls once, cached in .cache/calibration/; --dry-run)
 ```
 
 Run `npm test`, `npm run typecheck` and `npm run build` before every commit. For UI changes, check every touched view in a real browser, at desktop width and at 390 px, in light and dark mode. Watch for overlapping labels, clipped text and console errors.
@@ -52,7 +54,7 @@ For browser checks, use `npm run preview:local`, not a fresh `npm run snapshot`.
 | `src/lib/benchmarks.ts`, `src/lib/wpc.ts` | Official guidance: NBM per local day; WPC's parser, static-file format and the browser's validation of it |
 | `src/hooks/data.ts` | `load*` functions and hooks that assemble requests into view data |
 | `src/views/` | Dashboard, Forecast tab (`StormView.tsx`, `storm/`, route `#/resort/<id>/storm`), Run history, Snowpack, Methods (`About.tsx`) |
-| `scripts/` | `fetch-obs.ts` (station ingest, and new SNODAS days), `obs-file.ts` (daily series ↔ station files), `validate_obs.py` (the commit jobs' validator), `snodas.ts` (SNODAS tar/grid reader), `jma.ts` (JMA daily-page parser), `backfill-snodas.ts` (SNODAS history, run by its workflow), `snapshot-plan.ts` + `snapshot-forecasts.ts` (forecast snapshot), `fetch-wpc.ts` (WPC chances, called by the snapshot), `bc-asws.ts` (BC ASWS CSV reader), `verification.ts` (verification record builder), `validate_verification.py` (the archive job's validator), `backfill-verification.ts`, `fetch-ghcn.ts` (co-op boards from GHCN-Daily), `score-verification.ts` (verification report), `backtest-snowpack.ts` |
+| `scripts/` | `fetch-obs.ts` (station ingest, and new SNODAS days), `obs-file.ts` (daily series ↔ station files), `validate_obs.py` (the commit jobs' validator), `snodas.ts` (SNODAS tar/grid reader), `jma.ts` (JMA daily-page parser), `backfill-snodas.ts` (SNODAS history, run by its workflow), `snapshot-plan.ts` + `snapshot-forecasts.ts` (forecast snapshot), `fetch-wpc.ts` (WPC chances, called by the snapshot), `bc-asws.ts` (BC ASWS CSV reader), `verification.ts` (verification record builder), `validate_verification.py` (the archive job's validator), `backfill-verification.ts`, `fetch-ghcn.ts` (co-op boards from GHCN-Daily), `score-verification.ts` (verification report), `calibrate-snow-physics.ts` (snow physics candidates against the boards), `backtest-snowpack.ts` |
 | `public/data/obs/` | Generated station series and SNODAS pseudo-station series (`snodas-*.json`), committed by the workflows; never edit by hand |
 | `.github/workflows/refresh-and-deploy.yml` | Every 4 h (GitHub's schedule plus an external dispatch) + on push to `main`: gate → refresh → commit → build + snapshot → deploy, and archive (verification record → `data/verification`) |
 | `.github/workflows/backfill-snodas.yml` | Manual only (`workflow_dispatch`): SNODAS history by season → `public/data/obs/snodas-*.json` on `main` |

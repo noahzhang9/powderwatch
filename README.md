@@ -44,6 +44,7 @@ npm test                               # unit tests (physics, stats, climatology
                                        # the obs validator and its SNODAS merge)
 npm run typecheck
 npx tsx scripts/backtest-snowpack.ts   # snowpack calibration/backtest against SNOTEL (≈2 min)
+npx tsx scripts/calibrate-snow-physics.ts   # snow ratio, phase and temperature candidates against the snow boards (--dry-run first)
 npm run score:verification -- …        # forecast verification report (see "Forecast-verification archive")
 ```
 
@@ -286,7 +287,7 @@ scripts/        fetch-obs.ts (station ingest and new SNODAS days), snodas.ts + b
                 validate_obs.py (the commit jobs' validator), snapshot-forecasts.ts + snapshot-plan.ts (forecast snapshot),
                 bc-asws.ts (BC ASWS CSV reader), verification.ts + validate_verification.py + backfill-verification.ts
                 (verification archive), fetch-ghcn.ts + score-verification.ts (co-op boards, verification report),
-                backtest-snowpack.ts (calibration)
+                calibrate-snow-physics.ts + backtest-snowpack.ts (calibration)
 public/data/obs station daily series and SNODAS pseudo-station series (generated)
 dist/data/fc    forecast snapshot (generated at deploy, not committed)
 ```
