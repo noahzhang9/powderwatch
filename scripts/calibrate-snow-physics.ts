@@ -476,10 +476,10 @@ async function main() {
   }
   out.push(table(['Station', 'Elev.', 'Days', 'n', ...sweCands.map((r) => `${r.c.name}: MAE / Σfc÷Σobs`)], sweRows), '');
 
-  // Temperature: the blend's daily mean (local day) against SNOTEL's TAVG.
-  out.push('## Forecast temperature against SNOTEL (blend, day 1, daily mean − TAVG, °C)', '');
+  // Temperature: the blend's daily mean (local day) against each station's measured daily mean (SNOTEL, SLF).
+  out.push('## Forecast temperature against stations (blend, day 1, daily mean − measured, °C)', '');
   const tRows: string[][] = [];
-  for (const p of CAL_POINTS.filter((x) => x.role === 'temperature')) {
+  for (const p of CAL_POINTS.filter((x) => files.get(x.id)?.series.tavgC)) {
     const f = files.get(p.id) ?? null;
     const wet: number[] = [];
     const dry: number[] = [];
@@ -516,7 +516,8 @@ async function main() {
     tRows.push([p.id, p.name, `${p.elevation} m`, String(wet.length), fx(mean(wet)), String(dry.length), fx(mean(dry))]);
   }
   out.push(table(['Station', 'Name', 'Elev.', 'Wet days (fc ≥ 5 mm)', 'Bias wet', 'Dry days', 'Bias dry'], tRows), '');
-  out.push('SNOTEL TAVG is the midnight-to-midnight (PST) mean; the forecast\'s is over the local day, the same in winter.', '');
+  out.push('SNOTEL TAVG is the midnight-to-midnight (PST) mean, the local day in winter; SLF\'s is the mean of its 30-minute readings over the ' +
+    'local (Europe/Zurich) day, from unheated, unventilated sensors that can read warm on sunny days.', '');
 
   const text = out.join('\n');
   const dest = arg('--out');
