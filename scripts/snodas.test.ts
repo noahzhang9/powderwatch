@@ -372,6 +372,25 @@ describe.skipIf(!python)('validate_obs.py', () => {
     }
   });
 
+  it("accepts and bounds a station's precipitation-gauge series (precipMm)", () => {
+    const snotel = { ...file('snotel-1', '2026-09-30', [0, 0, 0], [0, 0, 0]), tavgC: [5, 4, 3], precipMm: [2.5, null, 0] };
+    const ok = setup({ 'snotel-1.json': file('snotel-1', '2026-09-01', [1], [1]) }, { incoming: { 'snotel-1.json': snotel } });
+    expect(run(join(ok, 'incoming'), join(ok, 'dest')).stderr).toBe('');
+    expect(readFileSync(join(ok, 'dest', 'snotel-1.json'), 'utf-8')).toBe(JSON.stringify(snotel)); // keys and order kept
+    const cases: [unknown, RegExp][] = [
+      [[-0.1, 0, 0], /implausible value -0.1 in precipMm/],
+      [[0, 0, 400.1], /implausible value 400.1 in precipMm/],
+      [[0, 0], /lengths differ/],
+      ['wet', /bad series precipMm/],
+    ];
+    for (const [precipMm, msg] of cases) {
+      const root = setup({ 'snotel-1.json': file('snotel-1', '2026-09-01', [1], [1]) }, { incoming: { 'snotel-1.json': { ...snotel, precipMm } } });
+      const r = run(join(root, 'incoming'), join(root, 'dest'));
+      expect(r.status, msg.source).toBe(1);
+      expect(r.stderr).toMatch(msg);
+    }
+  });
+
   it('rejects anything else', () => {
     const ok = file('snodas-x', '2026-11-15', [1], [1]);
     const cases: [string[], Record<string, Record<string, unknown>>, RegExp][] = [

@@ -15,12 +15,18 @@ describe('parseStationFile', () => {
   });
 
   it('fills absent optional series with null', () => {
-    expect(parseStationFile(good, 's1')).toEqual({ ...good, newSnowCm: null, tavgC: null });
+    expect(parseStationFile(good, 's1')).toEqual({ ...good, newSnowCm: null, tavgC: null, precipMm: null });
+  });
+
+  it('reads the optional precipitation-gauge series', () => {
+    const withP = { ...good, precipMm: [0, null, 7.6] };
+    expect(parseStationFile(withP, 's1')).toEqual({ ...withP, newSnowCm: null, tavgC: null });
+    expect(parseStationFile({ ...good, precipMm: [1, 2] }, 's1')).toBeNull(); // length differs from depthCm
   });
 
   it('reads the optional mean-temperature series', () => {
     const withT = { ...good, tavgC: [-3.2, null, 0.5] };
-    expect(parseStationFile(withT, 's1')).toEqual({ ...withT, newSnowCm: null });
+    expect(parseStationFile(withT, 's1')).toEqual({ ...withT, newSnowCm: null, precipMm: null });
     expect(parseStationFile({ ...good, tavgC: [-3.2] }, 's1')).toBeNull(); // length differs from depthCm
     expect(parseStationFile({ ...good, tavgC: [-3.2, 'cold', 0] }, 's1')).toBeNull();
   });

@@ -16,12 +16,22 @@ export interface StationFile {
    * (SNOTEL TAVG). Older files and other sources have none.
    */
   tavgC?: (number | null)[] | null;
+  /**
+   * Precipitation gauge (mm): the precipitation in the 24 h ending at the reading that opens the date, the report-date
+   * convention src/lib/recent.ts uses for SWE and depth changes, so a forecast's local day D pairs with
+   * `precipMm[D + 1]`. SNOTEL (AWDB `PREC`, 0.1 in steps): the step between the midnight (PST) readings, null where a
+   * reading is missing or the step is negative (the reset to 0 on the reading dated Oct 1, gauge service). BC ASWS:
+   * the step between the gauge's running totals at 00:00 PST (the median of the hours within 2 h of it); provisional
+   * data, so steps from −5 to 0 mm count as 0 and others below −5 or above 250 mm (service) are null. Used by
+   * verification, not the views; other sources have none.
+   */
+  precipMm?: (number | null)[] | null;
   lastDepthDate: string | null;
   lastSweDate: string | null;
 }
 
 export type Variable = 'depthCm' | 'sweMm';
-export type Series = 'depthCm' | 'sweMm' | 'newSnowCm' | 'tavgC';
+export type Series = 'depthCm' | 'sweMm' | 'newSnowCm' | 'tavgC' | 'precipMm';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const isDate = (x: unknown): x is string => typeof x === 'string' && DATE.test(x);
@@ -34,13 +44,14 @@ const isSeries = (x: unknown): x is (number | null)[] =>
  */
 export function parseStationFile(x: unknown, id: string): StationFile | null {
   if (typeof x !== 'object' || x == null) return null;
-  const { id: fileId, updated, start, depthCm, sweMm = null, newSnowCm = null, tavgC = null, lastDepthDate = null, lastSweDate = null } =
-    x as Record<string, unknown>;
+  const {
+    id: fileId, updated, start, depthCm, sweMm = null, newSnowCm = null, tavgC = null, precipMm = null, lastDepthDate = null, lastSweDate = null,
+  } = x as Record<string, unknown>;
   if (fileId !== id || typeof updated !== 'string' || !isDate(start) || !isSeries(depthCm)) return null;
   const sameLength = (v: unknown): v is (number | null)[] | null => v === null || (isSeries(v) && v.length === depthCm.length);
-  if (!sameLength(sweMm) || !sameLength(newSnowCm) || !sameLength(tavgC)) return null;
+  if (!sameLength(sweMm) || !sameLength(newSnowCm) || !sameLength(tavgC) || !sameLength(precipMm)) return null;
   if ((lastDepthDate !== null && !isDate(lastDepthDate)) || (lastSweDate !== null && !isDate(lastSweDate))) return null;
-  return { id, updated, start, depthCm, sweMm, newSnowCm, tavgC, lastDepthDate, lastSweDate };
+  return { id, updated, start, depthCm, sweMm, newSnowCm, tavgC, precipMm, lastDepthDate, lastSweDate };
 }
 
 const cache = new Map<string, Promise<StationFile | null>>();

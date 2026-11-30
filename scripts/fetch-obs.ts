@@ -1,6 +1,8 @@
 /**
  * Fetches snow-depth (and SWE where measured) history for every station in
- * src/config/stations.ts and writes compact daily series to public/data/obs/.
+ * src/config/stations.ts and writes compact daily series to public/data/obs/ (OBS_OUT overrides the directory
+ * for local runs: it reads and writes the files there instead). SNOTEL and BC ASWS stations also get their
+ * precipitation gauge's daily precipitation (`precipMm`, src/lib/obs.ts), for verification.
  *
  * Runs server-side on a schedule (see README): several sources send no CORS
  * headers, SNOTEL's API is flaky and needs retries, and SLF's terms ask that
@@ -27,21 +29,22 @@
  * October–June is fetched. Fetched months replace their days in the existing file; other months are kept.
  *
  * Env: PW_CONTACT (URL added to the User-Agent), ARCHIVE_MAX_AGE_DAYS (BC archive cache age),
- * SNODAS_LOOKBACK_DAYS (default 10).
+ * SNODAS_LOOKBACK_DAYS (default 10), OBS_OUT (output directory; default public/data/obs).
  */
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SNODAS_POINTS, STATIONS, type StationDef } from '../src/config/stations';
 import { SNAPSHOT_INTERVAL_H } from '../src/lib/cache';
 import type { StationFile } from '../src/lib/obs';
 import { addDays, todayIn } from '../src/lib/time';
 import { jmaDailyUrl, jmaPlan, mergeJmaMonths, parseJmaDaily, parseJmaSourceId, type JmaPage } from './jma';
-import { datedADayEarly, fromFile, sameData, setVal, shrunkSeries, toFile, type Daily } from './obs-file';
+import { bcColumn, pstDailyMedians, pstStartReadings } from './bc-asws';
+import { datedADayEarly, fromFile, gaugeSteps, sameData, setVal, shrunkSeries, toFile, type Daily } from './obs-file';
 import { fetchSnodasDay } from './snodas';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = join(ROOT, 'public/data/obs');
+const OUT = process.env.OBS_OUT ? resolve(process.env.OBS_OUT) : join(ROOT, 'public/data/obs');
 const CACHE = join(ROOT, '.cache');
 const CONTACT = process.env.PW_CONTACT;
 const UA = `PowderWatch/0.2 (personal snow dashboard; scheduled fetch every ${SNAPSHOT_INTERVAL_H} h${CONTACT ? `; +${CONTACT}` : ''})`;
@@ -84,12 +87,6 @@ async function cachedDownload(url: string, maxAgeDays: number): Promise<string> 
   return text;
 }
 
-const median = (xs: number[]) => {
-  const s = [...xs].sort((a, b) => a - b);
-  const m = s.length >> 1;
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-};
-
 /** Plausibility filter: negative sensor offsets → 0; absurd values dropped. */
 const cleanDepth = (cm: number) => (cm < 0 ? (cm > -5 ? 0 : NaN) : cm > 1500 ? NaN : cm);
 
@@ -98,16 +95,20 @@ const cleanDepth = (cm: number) => (cm < 0 ? (cm > -5 ? 0 : NaN) : cm > 1500 ? N
  * `periodRef=START` dates each midnight (PST) reading by the day it opens, the convention the site reads
  * (src/lib/recent.ts). AWDB's default (END) dates it by the day it closes, one day earlier. TAVG, the day's mean
  * temperature, is dated by the day it averages either way; it sets the snow ratio of new snow estimated from SWE.
+ * PREC is the precipitation gauge's water-year-to-date total (inches, 0.1 in steps), dated like WTEQ; the reading
+ * dated Oct 1 is the reset to 0. Files keep its daily steps (`precipMm`): a negative one, the reset or gauge service,
+ * gives no value.
  */
 async function snotel(st: StationDef, since: string | null): Promise<Daily> {
   const today = new Date().toISOString().slice(0, 10);
   const url =
     'https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1/data?' +
-    `stationTriplets=${st.sourceId}&elements=SNWD,WTEQ,TAVG&duration=DAILY&periodRef=START&beginDate=${since ?? '1978-10-01'}&endDate=${today}`;
+    `stationTriplets=${st.sourceId}&elements=SNWD,WTEQ,PREC,TAVG&duration=DAILY&periodRef=START&beginDate=${since ?? '1978-10-01'}&endDate=${today}`;
   const json = JSON.parse(await fetchText(url, { retries: 10 })) as {
     data: { stationElement: { elementCode: string; storedUnitCode: string }; values: { date: string; value: number }[] }[];
   }[];
   const d: Daily = new Map();
+  const precipAcc = new Map<string, number>();
   for (const el of json[0]?.data ?? []) {
     const { elementCode: code, storedUnitCode: unit } = el.stationElement;
     if (code === 'TAVG') {
@@ -119,6 +120,11 @@ async function snotel(st: StationDef, since: string | null): Promise<Daily> {
       }
       continue;
     }
+    if (code === 'PREC') {
+      const toMm = unit === 'in' ? 25.4 : 1;
+      for (const v of el.values) if (typeof v.value === 'number' && Number.isFinite(v.value)) precipAcc.set(v.date.slice(0, 10), v.value * toMm);
+      continue;
+    }
     const isDepth = code === 'SNWD';
     const toMetric = unit === 'in' ? (isDepth ? 2.54 : 25.4) : 1;
     for (const v of el.values) {
@@ -126,6 +132,7 @@ async function snotel(st: StationDef, since: string | null): Promise<Daily> {
       setVal(d, v.date.slice(0, 10), isDepth ? 'depth' : 'swe', isDepth ? cleanDepth(x) : x < 0 ? 0 : x);
     }
   }
+  for (const [date, mm] of gaugeSteps(precipAcc)) setVal(d, date, 'precip', mm);
   return d;
 }
 
@@ -156,53 +163,25 @@ async function eccc(st: StationDef, since: string | null): Promise<Daily> {
 // ---------------------------------------------------------------- BC ASWS
 const BC = 'https://www.env.gov.bc.ca/wsd/data_searches/snow/asws/data';
 
-function splitCsvLine(line: string): string[] {
-  if (!line.includes('"')) return line.split(',');
-  const out: string[] = [];
-  let cur = '';
-  let q = false;
-  for (const ch of line) {
-    if (ch === '"') q = !q;
-    else if (ch === ',' && !q) {
-      out.push(cur);
-      cur = '';
-    } else cur += ch;
-  }
-  out.push(cur);
-  return out;
-}
-
 /** Wide BC file → per-station daily median (PST days). Hourly rows are UTC. */
 function bcWide(text: string, stationId: string, key: 'depth' | 'swe', d: Daily) {
-  const lines = text.split(/\r?\n/);
-  const header = splitCsvLine(lines[0]);
-  const col = header.findIndex((h) => h.trim().replace(/^"|"$/g, '').startsWith(`${stationId} `));
-  if (col < 0) throw new Error(`${stationId} not in BC file header`);
-  const byDay = new Map<string, number[]>();
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line) continue;
-    const cells = splitCsvLine(line);
-    const raw = cells[col];
-    if (raw === undefined || raw.trim() === '') continue;
-    const v = Number(raw);
-    if (!Number.isFinite(v)) continue;
-    const stamp = cells[0].trim();
-    let day: string;
-    if (stamp.length > 10) {
-      const utc = Date.parse(`${stamp.replace(' ', 'T').slice(0, 16)}:00Z`);
-      day = new Date(utc - 8 * 3600_000).toISOString().slice(0, 10); // PST climatological day
-    } else {
-      day = stamp.slice(0, 10);
-    }
-    if (!byDay.has(day)) byDay.set(day, []);
-    byDay.get(day)!.push(v);
-  }
-  for (const [day, vals] of byDay) {
-    const m = median(vals);
-    setVal(d, day, key, key === 'depth' ? cleanDepth(m) : m < 0 ? 0 : m);
-  }
+  const rows = bcColumn(text, stationId);
+  if (!rows) throw new Error(`${stationId} not in BC file header`);
+  for (const [day, m] of pstDailyMedians(rows)) setVal(d, day, key, key === 'depth' ? cleanDepth(m) : m < 0 ? 0 : m);
 }
+
+/**
+ * BC precipitation gauge (PC files: hourly running total, mm) → the total at the start of each PST day, dated by the day
+ * it opens (scripts/bc-asws.ts, pstStartReadings), added to `acc`. A station without a gauge column adds nothing.
+ */
+function bcPrecipReadings(text: string, stationId: string, acc: Map<string, number>) {
+  const rows = bcColumn(text, stationId);
+  if (!rows) return;
+  for (const [day, v] of pstStartReadings(rows)) acc.set(day, v);
+}
+
+/** BC's gauge data is provisional: steps from −5 to 0 mm are noise (0), and larger falls or rises over 250 mm are service. */
+const BC_GAUGE_STEPS = { noiseMm: 5, maxMm: 250 };
 
 const bcFiles = new Map<string, Promise<string>>();
 const bcFile = (name: string, maxAgeDays: number) => {
@@ -212,13 +191,18 @@ const bcFile = (name: string, maxAgeDays: number) => {
 
 async function bcAsws(st: StationDef, since: string | null): Promise<Daily> {
   const d: Daily = new Map();
+  // Gauge readings from both files first, so the step across the start of the water year is there.
+  const precipAcc = new Map<string, number>();
   if (!since) {
     // Prior water years: large files that change once a year.
     bcWide(await bcFile('SD_Archive.csv', ARCHIVE_MAX_AGE_DAYS), st.sourceId, 'depth', d);
     bcWide(await bcFile('SW_DailyArchive.csv', ARCHIVE_MAX_AGE_DAYS), st.sourceId, 'swe', d);
+    bcPrecipReadings(await bcFile('PC_Archive.csv', ARCHIVE_MAX_AGE_DAYS), st.sourceId, precipAcc);
   }
   bcWide(await bcFile('SD.csv', 0.02), st.sourceId, 'depth', d);
   bcWide(await bcFile('SW.csv', 0.02), st.sourceId, 'swe', d);
+  bcPrecipReadings(await bcFile('PC.csv', 0.02), st.sourceId, precipAcc);
+  for (const [date, mm] of gaugeSteps(precipAcc, BC_GAUGE_STEPS)) setVal(d, date, 'precip', mm);
   return d;
 }
 

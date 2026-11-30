@@ -7,7 +7,8 @@ Run with `python3 -I` by the jobs that hold a write token and run no npm code:
 
 Each incoming file must be `<id>.json` for a file DEST already has (this never creates a file), hold only the
 station-file keys (StationFile in src/lib/obs.ts) with ISO dates, equal-length series and finite numbers within
-bounds (BOUNDS; the optional mean temperature `tavgC` may be negative), and be at most 2 MB. Raw bytes are
+bounds (BOUNDS; the optional mean temperature `tavgC` may be negative; `precipMm` is a gauge's daily
+precipitation), and be at most 2 MB. Raw bytes are
 never copied: what is written is re-serialised from the parsed values.
 
 Modelled SNODAS files (`snodas-*.json`) are merged day by day with the file already in DEST: incoming values
@@ -30,8 +31,8 @@ NAME = re.compile(r'[A-Za-z0-9-]+\.json')
 SEASON_DIR = re.compile(r'snodas-20\d\d')
 # Each series' allowed range (lowest, highest). Only depthCm is required. scripts/obs-file.ts
 # (OBS_BOUNDS) drops values outside it on ingest; obs-file.test.ts keeps the two the same.
-BOUNDS = {'depthCm': (0, 1500), 'sweMm': (0, 5000), 'newSnowCm': (0, 300), 'tavgC': (-60, 50)}
-ALLOWED = {'id', 'updated', 'start', 'depthCm', 'sweMm', 'newSnowCm', 'tavgC', 'lastDepthDate', 'lastSweDate'}
+BOUNDS = {'depthCm': (0, 1500), 'sweMm': (0, 5000), 'newSnowCm': (0, 300), 'tavgC': (-60, 50), 'precipMm': (0, 400)}
+ALLOWED = {'id', 'updated', 'start', 'depthCm', 'sweMm', 'newSnowCm', 'tavgC', 'precipMm', 'lastDepthDate', 'lastSweDate'}
 MAX_BYTES = 2_000_000
 MODELLED = 'snodas-'
 # SNODAS's record starts 2003-09-30 (NSIDC G02158).
@@ -129,6 +130,7 @@ def merge(old, new, name):
 
     new_snow = series('newSnowCm')
     tavg = series('tavgC')
+    precip = series('precipMm')
     merged = {
         'id': new['id'],
         'updated': max(new['updated'], old['updated']) if old else new['updated'],
@@ -139,6 +141,8 @@ def merge(old, new, name):
     }
     if any(x is not None for x in tavg):  # the key only when there are values, as scripts/obs-file.ts writes it
         merged['tavgC'] = tavg
+    if any(x is not None for x in precip):
+        merged['precipMm'] = precip
     merged['lastDepthDate'] = max(with_depth).isoformat() if with_depth else None
     merged['lastSweDate'] = max(with_swe).isoformat() if with_swe else None
     return merged

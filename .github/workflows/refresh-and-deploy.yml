@@ -115,7 +115,7 @@ jobs:
         run: |
           if [ "$FULL" = "1" ]; then echo "FULL_REFRESH=1" >> "$GITHUB_ENV"; else echo "FULL_REFRESH=0" >> "$GITHUB_ENV"; fi
           echo "m=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
-      # BC archives (~49 MB) change once a year and are read only by full refreshes:
+      # BC archives (~120 MB) change once a year and are read only by full refreshes:
       # restore this month's copy, and save only from a full refresh that had to download it.
       - id: bc-restore
         if: env.FULL_REFRESH == '1'

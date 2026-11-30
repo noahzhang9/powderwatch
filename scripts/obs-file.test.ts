@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { addDays } from '../src/lib/time';
-import { datedADayEarly, fromFile, OBS_BOUNDS, setVal, shrunkSeries, toFile, type Daily } from './obs-file';
+import { datedADayEarly, fromFile, gaugeSteps, OBS_BOUNDS, setVal, shrunkSeries, toFile, type Daily } from './obs-file';
 
 describe('setVal', () => {
   it('drops values outside the commit validator’s bounds instead of storing them', () => {
@@ -10,6 +10,8 @@ describe('setVal', () => {
     setVal(d, '2026-11-20', 'swe', 5001);
     setVal(d, '2026-11-20', 'depth', 1500);
     setVal(d, '2026-11-20', 'tavg', -60.5);
+    setVal(d, '2026-11-20', 'precip', 400.5);
+    setVal(d, '2026-11-20', 'precip', -1);
     expect(d.get('2026-11-20')).toEqual({ depth: 1500 });
   });
 
@@ -18,7 +20,9 @@ describe('setVal', () => {
     const m = py.match(/^BOUNDS = (\{.*\})$/m);
     expect(m).not.toBeNull();
     const bounds = JSON.parse(m![1].replace(/'/g, '"').replace(/\(/g, '[').replace(/\)/g, ']'));
-    expect(bounds).toEqual({ depthCm: OBS_BOUNDS.depth, sweMm: OBS_BOUNDS.swe, newSnowCm: OBS_BOUNDS.newSnow, tavgC: OBS_BOUNDS.tavg });
+    expect(bounds).toEqual({
+      depthCm: OBS_BOUNDS.depth, sweMm: OBS_BOUNDS.swe, newSnowCm: OBS_BOUNDS.newSnow, tavgC: OBS_BOUNDS.tavg, precipMm: OBS_BOUNDS.precip,
+    });
   });
 });
 
@@ -37,6 +41,42 @@ describe('station files', () => {
     expect(f.tavgC).toEqual([-3.3, null]);
     expect(Object.keys(f)).toEqual(['id', 'updated', 'start', 'depthCm', 'sweMm', 'newSnowCm', 'tavgC', 'lastDepthDate', 'lastSweDate']);
     expect(fromFile(f).get('2026-11-18')).toMatchObject({ tavg: -3.3 });
+  });
+
+  it('carry a precipitation-gauge series only when there is gauge data, after the temperatures', () => {
+    const d = daily('2026-09-30', [0, 0, 0], [0, 0, 0]);
+    expect('precipMm' in toFile({ id: 'snotel-x' }, d)).toBe(false);
+    setVal(d, '2026-10-02', 'precip', 0.3 * 25.4);
+    d.get('2026-09-30')!.tavg = 4;
+    const f = toFile({ id: 'snotel-x' }, d);
+    expect(f.precipMm).toEqual([null, null, 7.6]);
+    expect(Object.keys(f)).toEqual(['id', 'updated', 'start', 'depthCm', 'sweMm', 'newSnowCm', 'tavgC', 'precipMm', 'lastDepthDate', 'lastSweDate']);
+    expect(fromFile(f).get('2026-10-02')).toMatchObject({ precip: 7.6 });
+  });
+});
+
+describe('gaugeSteps', () => {
+  const acc = (start: string, mm: (number | null)[]) =>
+    new Map(mm.flatMap((v, i) => (v == null ? [] : [[addDays(start, i), v] as [string, number]])));
+
+  it("dates each step by the reading that closes it (the report date), and skips SNOTEL's Oct 1 reset", () => {
+    // Morse Lake (642:WA:SNTL), AWDB PREC in inches: 81.6, 81.7 on Sep 29–30, the reset to 0 dated Oct 1, then rain.
+    const steps = gaugeSteps(acc('2026-09-29', [81.6, 81.7, 0, 0, 0.3].map((x) => x * 25.4)));
+    expect([...steps.keys()]).toEqual(['2026-09-30', '2026-10-02', '2026-10-03']);
+    expect(steps.get('2026-09-30')).toBeCloseTo(2.54);
+    expect(steps.get('2026-10-02')).toBe(0);
+    expect(steps.get('2026-10-03')).toBeCloseTo(7.62);
+  });
+
+  it('needs both readings', () => {
+    expect(gaugeSteps(acc('2026-11-01', [10, null, 12, 15]))).toEqual(new Map([['2026-11-04', 3]]));
+  });
+
+  it("treats BC's small falls as noise and large steps as gauge service", () => {
+    const steps = gaugeSteps(acc('2026-11-01', [500, 498, 492, 742, 750, 420, 421]), { noiseMm: 5, maxMm: 250 });
+    // −2 → 0; −6 → none; +250 → kept; +8; −330 (drained) → none; +1.
+    expect(steps).toEqual(new Map([['2026-11-02', 0], ['2026-11-04', 250], ['2026-11-05', 8], ['2026-11-07', 1]]));
+    expect(gaugeSteps(acc('2026-11-01', [400, 651]), { noiseMm: 5, maxMm: 250 }).size).toBe(0); // +251: a refill
   });
 });
 
@@ -58,6 +98,13 @@ describe('shrunkSeries', () => {
     ]);
     // MeteoSwiss renamed hns000d0: depth is all there, new snow gone.
     expect(shrunkSeries(prev, toFile({ id: 'slf-x' }, history(400, false)))).toEqual(['400 of 400 newSnowCm readings']);
+  });
+
+  it('accepts a series that is new to the file, and flags losing it again', () => {
+    const withGauge = history(400, true);
+    for (const v of withGauge.values()) v.precip = 1;
+    expect(shrunkSeries(prev, toFile({ id: 'slf-x' }, withGauge))).toEqual([]);
+    expect(shrunkSeries(toFile({ id: 'slf-x' }, withGauge), toFile({ id: 'slf-x' }, history(400, true)))).toEqual(['400 of 400 precipMm readings']);
   });
 });
 
