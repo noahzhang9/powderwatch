@@ -3,7 +3,7 @@
 
 **Project Proposal — Revision 3, 20 November 2026**
 
-**Status (as of 2026-11-30):** Phases 1–3 are implemented for six resorts; Niseko United joined on 2026-11-20. At the three US resorts, the Snowpack tab also offers NOAA SNODAS modelled snowpack at each band; it is ingested daily from 2026-11-15, and its history arrives through a manually run backfill workflow. Phase 4 (verification) has its forecast archive (two records a day on the `data/verification` branch), Previous Runs backfills of the 2024–25 and 2025–26 seasons and of this one, and a scoring report (`npm run score:verification`) against snow boards, precipitation gauges and SWE; weighting the blend by skill and calibrating the probabilities are still to build. Phase 5 (alerts and personalization) is partly done: trips exist, alerts do not.
+**Status (as of 2026-12-07):** Phases 1–3 are implemented for six resorts; Niseko United joined on 2026-11-20. At the three US resorts, the Snowpack tab also offers NOAA SNODAS modelled snowpack at each band; it is ingested daily from 2026-11-15, and its history arrives through a manually run backfill workflow. Phase 4 (verification) has its forecast archive (two records a day on the `data/verification` branch), Previous Runs backfills of the 2024–25 and 2025–26 seasons and of this one, and a scoring report (`npm run score:verification`) against snow boards, precipitation gauges and SWE. The snow physics is corrected for the Washington Cascades; skill weights for the blend were tested and not adopted, and calibrating the probabilities is still to build. Phase 5 (alerts and personalization) is partly done: trips exist, alerts do not.
 
 ---
 
@@ -123,7 +123,7 @@ Candidates not yet added:
 - **Phones:** 8 days by default with a 16-day toggle; model chips, links and settings collapse, and the resort nav scrolls sideways.
 - **Last 7 days, measured vs. modelled:** for every station, each column is the 24 h ending that morning.
   - Measured: new snow where the station reports it (SLF, MeteoSwiss); otherwise depth change plus water gained.
-  - SNOTEL stations: an "Estimated new snow" toggle, off by default, swaps the depth-change bars for new snow estimated from the water gained (`src/lib/newsnow.ts`): on a day the pillow gained at least 5 mm and depth didn't fall, the larger of the depth gain and the water × the snow-to-liquid ratio at the day's mean temperature (TAVG), as a range from × 0.8 to × 1.3 the ratio; a day whose depth fell while water was gained is flagged *rain/mixed* with no estimate. It is always labelled "estimated from SWE" with the station's name and elevation. In the Washington Cascades such an estimate is off by roughly 30–50% for a day and 25% over a season.
+  - SNOTEL stations: an "Estimated new snow" toggle, off by default, swaps the depth-change bars for new snow estimated from the water gained (`src/lib/newsnow.ts`): on a day the pillow gained at least 5 mm and depth didn't fall, the larger of the depth gain and the water × the snow-to-liquid ratio at the day's mean temperature (TAVG), capped at 10:1 as the Cascades forecasts are, as a range from × 0.8 to × 1.3 the ratio; a day whose depth fell while water was gained is flagged *rain/mixed* with no estimate. It is always labelled "estimated from SWE" with the station's name and elevation. In the Washington Cascades such an estimate is off by roughly 30–50% for a day and 25% over a season.
   - Modelled: the same physics applied to the models' short-range output at the station's location and elevation, which is the first step towards Phase 4 verification.
   - Source day boundaries are aligned to within about 6 h.
 - **Freezing level vs. snow level:** the blended freezing level over a band spanning the lowest to highest of the models selected with the chips, the blended snow level (solid while precipitating), and horizontal rules at the resort's bands. An "Each model" toggle, off by default, adds each model's line in its colour.
@@ -239,6 +239,7 @@ The same period's GFS runs read 74 → 20 → 14 → 0 → 25 cm. A storm vanish
   - In saturated air it typically sits 200–450 m below the freezing level. Example: Verbier on 2026-11-20, GFS freezing level 1,720 m, snow level about 1,540 m.
 - **Rain/snow split at each band:**
   - Based on wet-bulb temperature (Stull 2011), from downscaled 2 m temperature and humidity.
+  - In the Washington Cascades (Crystal, Snoqualmie, Stevens), forecast temperatures are warmed by 2.5 °C per km above 1,200 m, up to 1,800 m (at most +1.5 °C), and the snow-to-liquid ratio is capped at 10:1 (`CASCADES` in `physics.ts`; Phase 4 below). The corrected temperatures are also the ones shown.
   - All snow at or below 0 °C, all rain at or above 2 °C, linear in between.
 
 ### Feature 6 — Resort and Trip Dashboard *(implemented, except operating status)*
@@ -291,7 +292,7 @@ These remain links.
 - The plume stops when fewer than three centres remain.
 - Results are labelled as model spread, not calibrated probability.
 
-**Next step (Phase 4):** weight models by skill at each band and lead time, from the archive. Calibrate ensemble probabilities with reliability diagrams and rank histograms.
+**Next step (Phase 4):** calibrate ensemble probabilities with reliability diagrams and rank histograms. Skill weights were tested and not adopted (Phase 4, §7).
 
 ---
 
@@ -472,7 +473,7 @@ GitHub Action backfill-snodas (manual only)
 | 1 — Forecast dashboard | Multi-model snowfall, bands, freezing/snow level, temperatures, ensembles, run timing | **Done** |
 | 2 — Snowpack tracker | Station history, percentiles, previous season, depth/SWE; SNODAS modelled points at the US resorts' bands | **Done** (SNODAS history pending its backfill run) |
 | 3 — Snowpack projection | Layered model, ensemble spread, scenarios, backtest | **Done** (Cascades calibration) |
-| 4 — Verification | See below | Archive and scoring running; skill weights and calibration next |
+| 4 — Verification | See below | Archive and scoring running; Cascades physics correction adopted; probability calibration next |
 | 5 — Personalization & alerts | See below | Trips done |
 
 **Phase 4 — Verification**
@@ -482,7 +483,8 @@ GitHub Action backfill-snodas (manual only)
    - Precipitation: SNOTEL and BC gauges, NOAA co-op melted precipitation.
    - Snowfall: SLF `HN_1D`, MeteoSwiss `hns000d0`, JMA 降雪 and the NOAA co-op boards at Paradise and Hyak. Depth change isn't used: new snow settles within hours.
    - SWE gain on cold days with a pack, as a check on snow water.
-3. Report bias and MAE by model and lead time (done at station points; nothing measures at the mid bands). Still to build: weight the blend by skill.
+3. Report bias and MAE by model and lead time (done at station points; nothing measures at the mid bands).
+   - **Skill weights** (as of 2026-12-07; not adopted): centre weights ∝ 1/MAE², fitted on one season and tested on the other, lower the boards' new-snow MAE by 2.7–3.1% (with the Cascades correction) and gauge-precipitation MAE by 0.4–0.6% at days 1–3, and leave SWE gain unchanged. The fitted weights favour ECMWF and DWD (about 0.3 each) over ECCC (about 0.15). The backfill holds only the five global models, so the regional models and UKMO would get no measured weight.
 4. Ensemble reliability tables, 10–90% coverage and Brier skill are in the report. Still to build: calibrate the probabilities.
 
 **First results** (as of 2026-11-30; Previous Runs backfills of 2024-11-01 to 2025-04-30, 2025-11-01 to 2026-04-30 and 2026-10-01 to 2026-11-29 at 16 points, and 21 archived cycles; the blend is the family-balanced mean of the station models, day 1 unless stated):
@@ -493,14 +495,14 @@ GitHub Action backfill-snodas (manual only)
 - **Snow ratio and phase** at the co-op boards (days 1–3): at Paradise the physics' ratio is 11.0:1 against 9.3:1 measured on 330 snow days, and on 42 of 78 rain days the blend called for at least 2.5 cm of snow. At Hyak the ratio is about right (7.4 against 7.1), but the blend puts 52% of the snow days' water down as rain.
 - **Ensembles** (21 cycles only): 86% of board new snow (n = 49) and 82% of gauge precipitation (n = 220) fell inside the 10–90% range at days 1–3.
 
-**Snow physics calibration** (`scripts/calibrate-snow-physics.ts`, as of 2026-11-30): day-1 Previous Runs inputs at the six boards for 2024–25 and 2025–26, replayed through candidate settings, each fitted on one season and tested on the other.
-- **Temperature, not the phase or ratio constants, drives the Washington errors.** On wet days (forecast ≥ 5 mm) the blend's daily mean temperature runs 0.8–1.7 °C colder than SNOTEL's at 1,600–1,800 m (Morse Lake −1.4, Corral Pass −0.8, Cayuse Pass −1.7) and within 0.4 °C at 900–1,200 m, except Stevens Pass (+0.6) and Fish Lake east of the crest (+2.1). The colder forecast makes more snow and a higher snow ratio, as at Paradise.
-- **The one candidate that improves every score** warms the forecast temperature by 2.5 °C per km above 1,200 m before the split (+1.1 °C at 1,650 m): new-snow MAE (÷ the MAE of forecasting none) 0.743 → 0.660, mean |ln(Σfc ÷ Σobs)| 0.293 → 0.235, CSI for days ≥ 10 cm 0.489 → 0.519. Paradise's totals go from 1.14 / 1.63× (2024–25 / 2025–26) to 0.97 / 1.32×, Lac des Vaux from 1.31 / 1.10× to 1.00 / 0.87×; Fionnay goes from 1.00 / 0.81× to 0.81 / 0.71×.
-- **Rejected:** lowering the snow ratio wins on MAE by forecasting less snow everywhere, and leaves totals no less biased; moving the rain/snow threshold (Tw 2 °C) brings Hyak's totals to 0.67 / 1.00× but worsens MAE.
-- **The temperature correction fails its independent check.** SWE gain at the SNOTEL stations, which the fit doesn't use, gets slightly worse where the correction applies: MAE 3.87 → 3.95 mm at Morse Lake and 6.73 → 6.90 mm at Cayuse Pass (Corral Pass 4.21 → 4.12), on cold days with a pack. The forecast already gives those stations too little snow water on cold days (0.64–0.97× the observed gain), and warming turns more of it into rain. Not adopted.
-- **A cap on the snow ratio** (a floor on fresh-snow density, which Hedstrom–Pomeroy, fitted in continental boreal forest, puts at 75 kg/m³ at −5 °C) changes the snow depth but not the rain/snow split, so SWE is unchanged. Capped at 10:1 at the Washington co-op boards, tested on the other season: Paradise's totals go from 1.63 / 1.14× to 1.43 / 1.00× (2025–26 / 2024–25) and its forecast ratio from 10.9 / 11.3 to 9.9 / 9.9 against 8.8 / 9.6 measured; the bias score improves in both seasons (0.388 → 0.329, 0.465 → 0.421), MAE improves 7% and 1%, and the big-day CSI moves 0.532 → 0.549 and 0.308 → 0.284. Hyak is unchanged (its forecast ratio, 7.4, is under the cap). Not adopted: the evidence is one board over two seasons.
-- **Hyak's missing snow** (0.45 / 0.75×) is not explained by temperature: the nearby SNOTEL stations show no warm bias.
-- **In the Alps the cold bias is not an elevation effect.** On wet days the blend's daily mean is 0.2 °C colder than measured at Lac des Vaux (2,550 m) and 1.2 °C colder at Combatzeline (2,203 m), from SLF's unheated, unventilated sensors. An elevation ramp fitted in Washington would warm Lac des Vaux by about 3 °C, so it can't apply everywhere, and Lac des Vaux's excess snow (1.31 / 1.10×) has another cause.
+**Snow physics calibration** (`scripts/calibrate-snow-physics.ts`, as of 2026-12-07): day-1 Previous Runs inputs at the six boards for 2024–25 and 2025–26, replayed through candidate settings, each fitted on one season and tested on the other.
+- **Temperature drives the Washington errors.** Uncorrected, on wet days (forecast ≥ 5 mm) the blend's daily mean temperature runs 0.8–1.7 °C colder than SNOTEL's at 1,600–1,800 m (Morse Lake −1.4, Corral Pass −0.8, Cayuse Pass −1.7) and within 0.4 °C at 900–1,200 m, except Stevens Pass (+0.6) and Fish Lake east of the crest (+2.1). NOAA NBM's day-1 temperature on the same days is 0.0 °C off at Morse Lake and +0.6 °C at Corral Pass (Cayuse Pass −1.6). The colder forecast makes more snow and a higher snow ratio, as at Paradise.
+- **Adopted for the Washington Cascades** (`CASCADES` in `physics.ts`): forecast temperatures warmed by 2.5 °C per km above 1,200 m, up to 1,800 m, and the snow-to-liquid ratio capped at 10:1. Over both seasons, against the uncorrected physics: new-snow MAE (÷ the MAE of forecasting none) 0.743 → 0.711 over the six boards and 0.802 → 0.706 at the two co-op boards, mean |ln(Σfc ÷ Σobs)| 0.293 → 0.271, CSI for days ≥ 10 cm 0.489 → 0.490. Paradise's totals go from 1.14 / 1.63× (2024–25 / 2025–26) to 0.89 / 1.20×, and its forecast ratio from 11.3 / 10.9 to 9.5 / 9.3 against 9.6 / 8.8 measured. The wet-day temperature bias becomes −0.3 °C at Morse Lake, +0.6 °C at Corral Pass and −0.7 °C at Cayuse Pass.
+- **What it costs:** fitted on 2025–26 and tested on 2024–25, the co-op bias score and CSI get slightly worse (0.465 → 0.477, 0.308 → 0.277), because Paradise's 2024–25 total drops below the measurement. SWE gain on cold days with a pack, which the fit doesn't use, gets slightly worse at Morse Lake (MAE 3.87 → 3.95 mm) and Cayuse Pass (6.73 → 6.90 mm) and better at Corral Pass (4.21 → 4.12 mm). The forecast already gives those stations too little snow water on cold days (0.64–0.97× the observed gain), and warming turns a little more of it into rain.
+- **Only in Washington.** The same 10:1 cap everywhere lowers the other boards' MAE score (0.713 → 0.632) by forecasting less snow: Niseko's totals fall from 0.89 / 0.93× to 0.74 / 0.76× and its big-day CSI from 0.45 / 0.65 to 0.39 / 0.35, and Fionnay's totals from 1.00 / 0.81× to 0.90 / 0.71×. The boards outside Washington measure no water, so their snow ratio is unknown. In the Alps the cold bias is not an elevation effect: on wet days the blend's daily mean is 0.2 °C colder than measured at Lac des Vaux (2,550 m) and 1.2 °C colder at Combatzeline (2,203 m), from SLF's unheated, unventilated sensors. The Washington ramp would warm Lac des Vaux by about 3 °C, and the excess snow at Lac des Vaux (1.31 / 1.10×) and Combatzeline (1.68 / 1.68×) has another cause.
+- **Rejected:** lowering the snow ratio everywhere wins on MAE by forecasting less snow and leaves totals no less biased; moving the rain/snow threshold (Tw 2 °C) brings Hyak's totals to about 0.65 / 1.00× but worsens MAE.
+- **Hyak's missing snow** (0.43 / 0.74×) is not explained by temperature: the nearby SNOTEL stations show no warm bias.
+- **Open-Meteo's own snowfall** (each model's frozen precipitation at 7:1; GFS, GEM and ICON only, since the Previous Runs archive has none for ECMWF IFS or AIFS) does worse than the physics on the same three models. As published it forecasts 0.4–0.8× the measured totals: bias score 0.870 against 0.307 for the uncorrected physics, CSI 0.320 against 0.504. Its rain/snow split with PowderWatch's ratio lowers the MAE score (0.766 → 0.687) only by forecasting less snow everywhere: Hyak gets 0.12 / 0.28× and Fionnay 0.68 / 0.59× of the measured totals, and cold-day SWE gain falls further below the observed at all 8 SNOTEL stations (Stevens Pass 0.76 → 0.49×). The models make that split at their own terrain height, not the band's.
 5. Run the snowpack backtest for BC (3A20P, 3A25P) and for ATT2 using depth-only forcing.
 
 **Phase 5 — Personalization & alerts**
@@ -550,7 +552,7 @@ Next:
 | Challenge | Mitigation in place | Remaining |
 |---|---|---|
 | Global models smooth terrain | Regional 1–3 km models within range; downscaled temperature per band; station-based verification planned | Precipitation bias correction needs Phase 4 data |
-| Provider snowfall inconsistent | One phase/ratio method for all models; Open-Meteo raw 7:1 available as a toggle | Checked at two NOAA co-op boards (2024–26, Phase 4): too fluffy and too often snow at Paradise (1,651 m), too often rain at Hyak (777 m); not yet recalibrated |
+| Provider snowfall inconsistent | One phase/ratio method for all models; Open-Meteo raw 7:1 available as a toggle; models' own rain/snow split tested and rejected (Phase 4) | Washington Cascades corrected (temperature by elevation, 10:1 ratio cap); Hyak (777 m) still gets too much rain; no ratio measurements outside Washington |
 | Snow depth ≠ cumulative snowfall | Layered settling/melt model, calibrated (17.7 cm 10-day RMSE held out) | BC and Alpine calibration; wind redistribution ignored |
 | Spread ≠ probability | Labelled as spread; equal centre weights; coverage rules | Reliability calibration (Phase 4) |
 | Changing blend membership with lead time | Model counts shown; ensemble plume stops below three centres | Optional fixed-membership blend for days 10–15 |

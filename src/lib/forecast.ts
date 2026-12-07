@@ -54,7 +54,7 @@ export function deriveModel(raw: SurfaceHourly, profiles?: Profiles): DerivedHou
     const p = raw.precip[i];
     const t = raw.tC[i];
     if (p == null || t == null) continue;
-    const s = splitPrecip(p, t, raw.rh[i] ?? 90);
+    const s = splitPrecip(p, t, raw.rh[i] ?? 90, raw.slrCap ?? null);
     snowCm[i] = s.snowCm;
     rainMm[i] = s.rainMm;
   }

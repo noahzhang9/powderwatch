@@ -9,7 +9,7 @@
  */
 import { ENSEMBLES, NBM } from '../config/models';
 import { cachedJson, type Priority } from './cache';
-import type { ProfileLevel } from './physics';
+import { correctTemps, physicsAt, type PointPhysics, type ProfileLevel } from './physics';
 import type { Series } from './stats';
 
 export type { Series };
@@ -42,7 +42,16 @@ export interface SurfaceHourly {
   omSnowCm: Series;
   fzl: Series;
   gust: Series;
+  /** The point's snow-to-liquid ratio cap (physics.ts `physicsAt`); `tC` already carries its temperature correction. */
+  slrCap?: number | null;
 }
+
+/**
+ * The physics correction for a response: from `pt` when the caller has it, else from the coordinates and
+ * elevation Open-Meteo echoes (grid-cell coordinates, within a cell of the request).
+ */
+export const physicsOf = (d: OmResponse, pt?: Point): PointPhysics =>
+  physicsAt(pt?.lat ?? d.latitude, pt?.lon ?? d.longitude, pt?.elevation ?? d.elevation);
 
 /** Everything the forecast views show. */
 const SURFACE_VARS = ['temperature_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'freezing_level_height', 'wind_gusts_10m'];
@@ -122,13 +131,16 @@ export function previousRunsUrl(pt: Point, modelIds: string[], tz: string, start
   })}`;
 }
 
-/** One lead offset of a Previous Runs response, as the surface series `deriveModel` takes (physics inputs only). */
-export function parsePreviousRuns(d: OmResponse, modelIds: string[], lead: number): SurfaceHourly[] {
+/**
+ * One lead offset of a Previous Runs response, as the surface series `deriveModel` takes (physics inputs only),
+ * with the point's physics correction; `physics: UNCORRECTED` leaves the temperatures as Open-Meteo sent them.
+ */
+export function parsePreviousRuns(d: OmResponse, modelIds: string[], lead: number, physics: PointPhysics = physicsOf(d)): SurfaceHourly[] {
   const multi = modelIds.length > 1;
   const time = d.hourly.time as number[];
   return modelIds.map((m) => ({
-    modelId: m, time,
-    tC: pick(d.hourly, previousRunVar('temperature_2m', lead), m, multi),
+    modelId: m, time, slrCap: physics.slrCap,
+    tC: correctTemps(pick(d.hourly, previousRunVar('temperature_2m', lead), m, multi), physics),
     rh: pick(d.hourly, previousRunVar('relative_humidity_2m', lead), m, multi),
     precip: pick(d.hourly, previousRunVar('precipitation', lead), m, multi),
     omSnowCm: [], fzl: [], gust: [],
@@ -197,13 +209,16 @@ export function runMetaUrl(metaId: string): string {
   return `${META}/${metaId}/static/meta.json`;
 }
 
-export function parseSurface(d: OmResponse, modelIds: string[]): SurfaceHourly[] {
+/** Surface series per model, with the point's physics correction (`physicsOf`). */
+export function parseSurface(d: OmResponse, modelIds: string[], pt?: Point): SurfaceHourly[] {
   const multi = modelIds.length > 1;
   const time = d.hourly.time as number[];
+  const physics = physicsOf(d, pt);
   return modelIds.map((m) => ({
     modelId: m,
     time,
-    tC: pick(d.hourly, 'temperature_2m', m, multi),
+    slrCap: physics.slrCap,
+    tC: correctTemps(pick(d.hourly, 'temperature_2m', m, multi), physics),
     rh: pick(d.hourly, 'relative_humidity_2m', m, multi),
     precip: pick(d.hourly, 'precipitation', m, multi),
     omSnowCm: pick(d.hourly, 'snowfall', m, multi),
@@ -216,7 +231,7 @@ export async function fetchSurface(
   pt: Point, modelIds: string[], tz: string, opts: SurfaceOpts & { priority?: Priority } = {},
 ): Promise<SurfaceHourly[]> {
   const url = surfaceUrl(pt, modelIds, tz, opts);
-  return parseSurface(await cachedJson<OmResponse>(url, FORECAST_TTL, opts.priority ?? 'high'), modelIds);
+  return parseSurface(await cachedJson<OmResponse>(url, FORECAST_TTL, opts.priority ?? 'high'), modelIds, pt);
 }
 
 /** One past (or the latest) run of a single model — immutable once complete. */
@@ -226,7 +241,7 @@ export async function fetchSingleRun(
   const url = singleRunUrl(pt, modelId, runUnix, tz, forecastDays);
   const ageH = (Date.now() / 1000 - runUnix) / 3600;
   const d = await cachedJson<OmResponse>(url, ageH > 30 ? Infinity : FORECAST_TTL, 'low');
-  const [s] = parseSurface(d, [modelId]);
+  const [s] = parseSurface(d, [modelId], pt);
   return s;
 }
 
@@ -263,14 +278,17 @@ export interface EnsembleHourly {
   modelId: string;
   /** Elevation the members were downscaled to, m. */
   elevation: number;
+  /** The point's snow-to-liquid ratio cap; members' `tC` already carries its temperature correction. */
+  slrCap: number | null;
   time: number[];
   /** One entry per member (index 0 = control). */
   members: { precip: Series; tC: Series; rh: Series; fzl: Series }[];
 }
 
-/** All members of one ensemble response; `pt` supplies the elevation when the response has none. */
+/** All members of one ensemble response, with `pt`'s physics correction; `pt` supplies the elevation when the response has none. */
 export function parseEnsemble(d: OmResponse, modelId: string, pt: Point): EnsembleHourly {
   const h = d.hourly;
+  const physics = physicsAt(pt.lat, pt.lon, d.elevation ?? pt.elevation);
   const keyFor = (v: string, member: number) => (member === 0 ? v : `${v}_member${String(member).padStart(2, '0')}`);
   const members: EnsembleHourly['members'] = [];
   for (let m = 0; m < 200; m++) {
@@ -281,12 +299,12 @@ export function parseEnsemble(d: OmResponse, modelId: string, pt: Point): Ensemb
     }
     members.push({
       precip,
-      tC: (h[keyFor('temperature_2m', m)] as Series) ?? [],
+      tC: correctTemps((h[keyFor('temperature_2m', m)] as Series) ?? [], physics),
       rh: (h[keyFor('relative_humidity_2m', m)] as Series) ?? [],
       fzl: (h[keyFor('freezing_level_height', m)] as Series) ?? [],
     });
   }
-  return { modelId, elevation: d.elevation ?? pt.elevation, time: h.time as number[], members };
+  return { modelId, elevation: d.elevation ?? pt.elevation, slrCap: physics.slrCap, time: h.time as number[], members };
 }
 
 /** `live: false` reads the request from the cache or the snapshot only (CacheOpts); the URL is the same either way. */

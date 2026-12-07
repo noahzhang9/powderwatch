@@ -32,7 +32,7 @@ export function deriveMembers(ens: EnsembleHourly): MemberSeries[] {
     fzl: m.fzl.some(isNum) ? m.fzl : m.tC.map((t) => (t == null ? null : Math.max(0, ens.elevation + t / FALLBACK_LAPSE))),
     snowCm: m.precip.map((p, i) => {
       const t = m.tC[i];
-      return p == null || t == null ? null : splitPrecip(p, t, m.rh[i] ?? 90).snowCm;
+      return p == null || t == null ? null : splitPrecip(p, t, m.rh[i] ?? 90, ens.slrCap).snowCm;
     }),
   }));
 }

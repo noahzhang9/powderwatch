@@ -29,7 +29,8 @@ describe('dailyDistributions', () => {
 });
 
 describe('ensemble freezing level', () => {
-  const pt = { lat: 46.93, lon: -121.49, elevation: 1740 };
+  // In the Alps, where no regional physics correction applies, so the members' temperatures are as sent.
+  const pt = { lat: 46.1, lon: 7.23, elevation: 1740 };
   const hours = Array.from({ length: 48 }, (_, i) => T0 + (i + 1) * 3600);
   /** A response holding exactly the variables the URL asks for: two members at 2 °C, freezing level 2500 m where asked. */
   const respond = (url: string): OmResponse => {

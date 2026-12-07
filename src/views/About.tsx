@@ -2,7 +2,7 @@ import { ENSEMBLES, MODELS, NBM, centresOf, horizonText } from '../config/models
 import { RESORTS } from '../config/resorts';
 import { SNODAS_ABOUT, SNODAS_CITATION, SNODAS_DOI, SNODAS_FIRST_SEASON, SNODAS_POINTS, SNODAS_RESORTS, STATIONS } from '../config/stations';
 import { FALLBACK_MAX_AGE_S, SNAPSHOT_INTERVAL_H, SNAPSHOT_MAX_AGE_S } from '../lib/cache';
-import { PHASE_TW_HALF_WIDTH, PHASE_TW_MID, SNOW_LEVEL_OFFSET_M, snowToLiquidRatio } from '../lib/physics';
+import { CASCADES, PHASE_TW_HALF_WIDTH, PHASE_TW_MID, SNOW_LEVEL_OFFSET_M, regionWarming, snowToLiquidRatio } from '../lib/physics';
 import { DEFAULT_PARAMS } from '../lib/snowpack';
 import { GAP_FILL_DAYS, MIN_SEASON_COVERAGE, SMOOTH_HALF_DAYS } from '../lib/climatology';
 import { CHANCE_THRESHOLDS_CM, SPLIT_HIGH_CM, SPLIT_LOW_CM, SPLIT_MIN_SHARE } from '../lib/ensemble';
@@ -41,6 +41,13 @@ export function About() {
         <li>
           Snow-to-liquid ratio from fresh-snow density (Hedstrom &amp; Pomeroy 1998): about {snowToLiquidRatio(0).toFixed(0)}:1 at 0 °C,{' '}
           {snowToLiquidRatio(-5).toFixed(0)}:1 at −5 °C, {snowToLiquidRatio(-10).toFixed(0)}:1 at −10 °C. Open-Meteo's own snowfall uses a fixed 7:1 ratio; it can be shown for comparison.
+        </li>
+        <li>
+          {CASCADES.name} (Crystal, Snoqualmie, Stevens): forecast temperatures are warmed by {CASCADES.warmPerKm} °C per km above {CASCADES.warmFromM.toLocaleString('en-US')} m,
+          up to {CASCADES.warmToM.toLocaleString('en-US')} m (at most +{regionWarming(CASCADES, CASCADES.warmToM).toFixed(1)} °C), and the snow-to-liquid ratio is capped at {CASCADES.slrCap}:1.
+          Over the 2024–25 and 2025–26 seasons the downscaled forecasts ran 0.8–1.7 °C colder than SNOTEL at 1,600–1,800 m on wet days, where NOAA's
+          calibrated NBM matched SNOTEL, and the Paradise co-op board measured about 9 cm of snow per 10 mm of water. The correction applies to every
+          temperature shown there, the rain/snow split, the ensembles and the snowpack projections; NOAA NBM is shown as published.
         </li>
         <li>Pure model ids are used (e.g. GFS, not "GFS seamless", which splices in HRRR), so each line is one model.</li>
       </ul>
@@ -91,7 +98,7 @@ export function About() {
         <li>Forcing is taken at the station's own coordinates and elevation, not the resort's, so the projection is comparable with that station's history.</li>
         <li>From a SNODAS point (below) it starts from the modelled depth and SWE, with forcing at the band itself; those inputs aren't in the snapshot and are fetched when the point is picked.</li>
         <li>
-          Layered model, hourly: new snow at fresh-snow density; each layer settles toward {DEFAULT_PARAMS.rhoMaxDry} kg/m³ when dry and {DEFAULT_PARAMS.rhoMaxWet} kg/m³ when wet (plus overburden), e-folding in about {DEFAULT_PARAMS.settleTauH} h at 0 °C and more slowly when colder;
+          Layered model, hourly: new snow at fresh-snow density (Hedstrom &amp; Pomeroy, without the {CASCADES.name}' ratio cap: the settling below was calibrated with it); each layer settles toward {DEFAULT_PARAMS.rhoMaxDry} kg/m³ when dry and {DEFAULT_PARAMS.rhoMaxWet} kg/m³ when wet (plus overburden), e-folding in about {DEFAULT_PARAMS.settleTauH} h at 0 °C and more slowly when colder;
           degree-day melt ({DEFAULT_PARAMS.ddfByMonth[11]}–{DEFAULT_PARAMS.ddfByMonth[4]} mm/°C/day by month) and rain-on-snow melt.
         </li>
         <li>Run for every ensemble member; the band shows the family-weighted 10th–90th percentile. Single-model runs are shown as scenarios.</li>
@@ -122,8 +129,8 @@ export function About() {
         </li>
         <li>
           When water was gained but the depth fell, the day is marked <i>rain or mixed</i> and gets no estimate. Otherwise new snow ≈ the larger of the
-          depth gain and the water gained × the snow-to-liquid ratio at the station's mean temperature over those 24 h (TAVG), from the same fresh-snow
-          density as the forecasts (about {snowToLiquidRatio(0).toFixed(0)}:1 at 0 °C, {snowToLiquidRatio(-5).toFixed(0)}:1 at −5 °C). A day without a
+          depth gain and the water gained × the snow-to-liquid ratio at the station's mean temperature over those 24 h (TAVG), the same ratio as the
+          forecasts there (about {snowToLiquidRatio(0, CASCADES.slrCap).toFixed(0)}:1 at 0 °C, at most {CASCADES.slrCap}:1). A day without a
           temperature reading uses {DEFAULT_SLR}:1, and the page says when it did.
         </li>
         <li>

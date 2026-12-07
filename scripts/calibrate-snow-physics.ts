@@ -2,6 +2,8 @@
  * Calibration harness for the snow physics (src/lib/physics.ts). Replays the day-1 hourly forecast inputs
  * (Open-Meteo Previous Runs: temperature, humidity, precipitation) at the snow boards through candidate
  * settings, scores each day's new snow against the boards, and fits on one season while testing on the other.
+ * "current" is the site's physics, regional corrections included (`physicsAt`); every other candidate changes
+ * it, and "without regional corrections" drops them.
  * It also compares the forecast's daily mean temperature with SNOTEL's. It changes nothing in the repository:
  * it prints a Markdown report.
  *
@@ -20,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { RESORTS } from '../src/config/resorts';
 import { STATIONS, VERIFY_POINTS, type ReportEnd } from '../src/config/stations';
 import { parsePreviousRuns, previousRunVar, type OmResponse } from '../src/lib/openmeteo';
-import { PHASE_TW_HALF_WIDTH, PHASE_TW_MID, snowToLiquidRatio, wetBulb } from '../src/lib/physics';
+import { PHASE_TW_HALF_WIDTH, PHASE_TW_MID, physicsAt, snowToLiquidRatio, wetBulb } from '../src/lib/physics';
 import { SCENARIO_MODELS, hasData } from '../src/lib/requests';
 import { isNum } from '../src/lib/stats';
 import { addDays, daysBetween, localMidnightUnix } from '../src/lib/time';
@@ -85,20 +87,34 @@ export interface Candidate {
   slrScale: number;
   /** Caps the snow-to-liquid ratio (a floor on fresh-snow density); none if unset. */
   slrCap?: number;
+  /** Drops the point's regional correction (temperature and ratio cap). */
+  raw?: boolean;
 }
+
+/** A point's regional correction, as the inputs carry it (physics.ts `PointPhysics`). */
+export interface SitePhysics {
+  tOffsetC: number;
+  slrCap: number | null;
+}
+const NONE: SitePhysics = { tOffsetC: 0, slrCap: null };
 
 export const CURRENT: Candidate = { name: 'current', tOffset: () => 0, twMid: PHASE_TW_MID, twHalf: PHASE_TW_HALF_WIDTH, slrScale: 1 };
 
-/** splitPrecip (src/lib/physics.ts) with a candidate's settings; CURRENT reproduces it exactly. */
-export function splitWith(precipMm: number, tC: number, rhPct: number, c: Candidate, elevationM: number): { snowCm: number; rainMm: number } {
+/**
+ * splitPrecip (src/lib/physics.ts) with a candidate's settings; CURRENT reproduces it exactly. `tC` already carries
+ * the site's correction `site.tOffsetC` (as parsed), which `raw` candidates take back out.
+ */
+export function splitWith(
+  precipMm: number, tC: number, rhPct: number, c: Candidate, elevationM: number, site: SitePhysics = NONE,
+): { snowCm: number; rainMm: number } {
   if (!(precipMm > 0)) return { snowCm: 0, rainMm: 0 };
-  const t = tC + c.tOffset(elevationM);
+  const t = tC - (c.raw ? site.tOffsetC : 0) + c.tOffset(elevationM);
   const tw = wetBulb(t, rhPct);
   const lo = c.twMid - c.twHalf;
   const hi = c.twMid + c.twHalf;
   const frac = tw <= lo ? 1 : tw >= hi ? 0 : (hi - tw) / (hi - lo);
   const snowWater = precipMm * frac;
-  const slr = Math.min(snowToLiquidRatio(t) * c.slrScale, c.slrCap ?? Infinity);
+  const slr = Math.min(snowToLiquidRatio(t) * c.slrScale, c.slrCap ?? Infinity, (c.raw ? null : site.slrCap) ?? Infinity);
   return { snowCm: (snowWater * slr) / 10, rainMm: precipMm - snowWater };
 }
 
@@ -108,6 +124,7 @@ export const ramp = (perKm: number, fromM: number) => (z: number) => (perKm * Ma
 export function candidates(): Candidate[] {
   const out: Candidate[] = [CURRENT];
   const base = { ...CURRENT };
+  out.push({ ...base, name: 'without regional corrections', raw: true });
   for (const c of [-1, -0.5, 0.5, 1, 1.5, 2]) out.push({ ...base, name: `T ${c > 0 ? '+' : ''}${c} °C`, tOffset: () => c });
   for (const from of [800, 1000, 1200]) {
     for (const k of [0.5, 1, 1.5, 2, 2.5, 3]) out.push({ ...base, name: `T +${k} °C/km above ${from} m`, tOffset: ramp(k, from) });
@@ -136,6 +153,8 @@ export interface Hourly {
   tC: (number | null)[];
   rh: (number | null)[];
   precip: (number | null)[];
+  /** The point's regional correction; `tC` already includes `tOffsetC`. */
+  site?: SitePhysics;
 }
 
 /** Sum of a candidate's snow (and rain) over (from, to]; null unless every hour has inputs. */
@@ -149,7 +168,7 @@ export function windowSnow(h: Hourly, from: number, to: number, c: Candidate, el
     const p = h.precip[i];
     const t = h.tC[i];
     if (!isNum(p) || !isNum(t)) return null;
-    const s = splitWith(Math.max(0, p), t, h.rh[i] ?? 90, c, elevationM);
+    const s = splitWith(Math.max(0, p), t, h.rh[i] ?? 90, c, elevationM, h.site);
     snowCm += s.snowCm;
     rainMm += s.rainMm;
     precipMm += Math.max(0, p);
@@ -340,8 +359,10 @@ async function inputs(p: CalPoint, season: (typeof SEASONS)[number], dryRun: boo
     await writeFile(path, JSON.stringify(json));
     await sleep(Math.ceil((estimateCost(url) / 300) * 60_000)); // under 300 weighted calls a minute
   }
-  const hourly = parsePreviousRuns(json, SCENARIO_MODELS, 1).filter(hasData)
-    .map((s) => ({ modelId: s.modelId, time: s.time, tC: s.tC, rh: s.rh, precip: s.precip }));
+  const physics = physicsAt(p.lat, p.lon, p.elevation);
+  const site = { tOffsetC: physics.tOffsetC, slrCap: physics.slrCap };
+  const hourly = parsePreviousRuns(json, SCENARIO_MODELS, 1, physics).filter(hasData)
+    .map((s) => ({ modelId: s.modelId, time: s.time, tC: s.tC, rh: s.rh, precip: s.precip, site }));
   return { hourly, cost };
 }
 
@@ -431,7 +452,8 @@ async function main() {
 
   // All three scores on both seasons: MAE alone rewards forecasting less snow, so a candidate must not win by shrinking.
   const both = (f: (x: StationScore[]) => number, r: (typeof results)[number]) => SEASONS.reduce((acc, x) => acc + f(r.by[x.name]), 0) / SEASONS.length;
-  const shortlist = [current, ...[...results].sort((a, b) => both(objective, a) - both(objective, b)).slice(0, 5),
+  const rawPhysics = results.find((r) => r.c.raw)!;
+  const shortlist = [current, rawPhysics, ...[...results].sort((a, b) => both(objective, a) - both(objective, b)).slice(0, 5),
     ...[...results].sort((a, b) => both(biasObjective, a) - both(biasObjective, b)).slice(0, 5)]
     .filter((r, i, xs) => xs.indexOf(r) === i);
   out.push('## Candidates on all three scores (mean of both seasons)', '',
@@ -448,7 +470,7 @@ async function main() {
   const waRows: string[][] = [];
   for (const [fit, test] of [[SEASONS[0].name, SEASONS[1].name], [SEASONS[1].name, SEASONS[0].name]]) {
     const ranked = [...results].sort((a, b) => objective(wa(a, fit)) - objective(wa(b, fit)));
-    for (const r of [current, ...ranked.filter((x) => x !== current).slice(0, 3), ...results.filter((x) => x.c.slrCap === 10)]) {
+    for (const r of [current, rawPhysics, ...ranked.filter((x) => x !== current && x !== rawPhysics).slice(0, 3)]) {
       const t = wa(r, test);
       const par = t.find((x) => x.id === coop[0])!;
       const hy = t.find((x) => x.id === coop[1])!;
@@ -459,7 +481,7 @@ async function main() {
   out.push(table(['Fit → test', 'Candidate', 'MAE score', 'Bias score', 'CSI', `${coop[0]} Σfc÷Σobs / ratio`, `${coop[1]} Σfc÷Σobs / ratio`], waRows), '');
 
   // SWE gain at the SNOTEL stations: not used in the fit, so a check on it.
-  const sweCands = [current, ...shortlist.filter((r) => r !== current && r.c.slrScale === 1 && r.c.twMid === CURRENT.twMid)];
+  const sweCands = [current, rawPhysics, ...shortlist.filter((r) => r !== current && r !== rawPhysics && r.c.slrScale === 1 && r.c.twMid === CURRENT.twMid)];
   out.push('## SWE gain at the SNOTEL stations (not used in the fit; blend, day 1, both seasons)', '',
     'Cold days with a pack, after QC, as in the verification report; then only the days with a mean temperature from −3 to 0 °C. MAE (mm) and Σfc ÷ Σobs.', '');
   const sweRows: string[][] = [];
@@ -513,9 +535,10 @@ async function main() {
       }
     }
     const mean = (xs: number[]) => (xs.length ? xs.reduce((x, y) => x + y, 0) / xs.length : NaN);
-    tRows.push([p.id, p.name, `${p.elevation} m`, String(wet.length), fx(mean(wet)), String(dry.length), fx(mean(dry))]);
+    const warm = physicsAt(p.lat, p.lon, p.elevation).tOffsetC;
+    tRows.push([p.id, p.name, `${p.elevation} m`, fx(warm), String(wet.length), fx(mean(wet)), fx(mean(wet) - warm), String(dry.length), fx(mean(dry)), fx(mean(dry) - warm)]);
   }
-  out.push(table(['Station', 'Name', 'Elev.', 'Wet days (fc ≥ 5 mm)', 'Bias wet', 'Dry days', 'Bias dry'], tRows), '');
+  out.push(table(['Station', 'Name', 'Elev.', 'Correction', 'Wet days (fc ≥ 5 mm)', 'Bias wet', 'Bias wet, uncorrected', 'Dry days', 'Bias dry', 'Bias dry, uncorrected'], tRows), '');
   out.push('SNOTEL TAVG is the midnight-to-midnight (PST) mean, the local day in winter; SLF\'s is the mean of its 30-minute readings over the ' +
     'local (Europe/Zurich) day, from unheated, unventilated sensors that can read warm on sunny days.', '');
 

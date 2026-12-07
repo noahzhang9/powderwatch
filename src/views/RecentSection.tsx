@@ -9,7 +9,7 @@ import { NOT_IN_SNAPSHOT, isNotInSnapshot } from '../lib/cache';
 import { useAsync } from '../hooks/useAsync';
 import { useNarrow } from '../hooks/useNarrow';
 import { windowSum, type DerivedHourly } from '../lib/forecast';
-import { MIN_SWE_GAIN_MM, estimateOn, estimateText, estimatesNewSnow, ratioFallback, totalEstimate, type DayEstimate, type EstimateTotal } from '../lib/newsnow';
+import { MIN_SWE_GAIN_MM, estimateOn, estimateText, estimatesNewSnow, ratioCapFor, ratioFallback, totalEstimate, type DayEstimate, type EstimateTotal } from '../lib/newsnow';
 import { loadStation, type StationFile } from '../lib/obs';
 import { alpha, slotColor, type ChartPalette } from '../lib/palette';
 import { useFmt, type Fmt } from '../lib/prefs';
@@ -58,7 +58,7 @@ export function RecentSection({ resort, band }: { resort: Resort; band: Band }) 
         reports: f ? recentReports(st, f, today, DAYS) : null,
         newSnow: f ? measuresNewSnow(st, f) : false,
         ...(f && estimatesNewSnow(st, f)
-          ? { estimates: dates.map((d) => estimateOn(f, d)), estimateTotal: totalEstimate(f, dates[0], dates[dates.length - 1]) }
+          ? { estimates: dates.map((d) => estimateOn(f, d, ratioCapFor(st))), estimateTotal: totalEstimate(f, dates[0], dates[dates.length - 1], ratioCapFor(st)) }
           : { estimates: null, estimateTotal: null }),
         model: mp ? modelDaily(mp.blend, dates, resort.tz) : null,
         perModel: mp ? mp.models.map((m) => ({ m, vals: modelDaily(m, dates, resort.tz) })) : null,

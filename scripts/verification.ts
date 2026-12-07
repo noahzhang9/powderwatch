@@ -11,7 +11,8 @@
  * Contents, per resort: the mid band (blend, each model, ensembles, and NOAA NBM's own product at US
  * resorts) and each station's own point (each scenario model, ensembles) where the snapshot holds the
  * Snowpack tab's station-point requests. Snow, rain
- * and snow level go through the same physics as the site (`deriveModel`, `deriveMembers`), and days use
+ * and snow level go through the same physics as the site (`deriveModel`, `deriveMembers`, with each point's regional
+ * correction from physics.ts `physicsAt`), and days use
  * `forecast.toDaily`'s convention. Stored metric: cm, mm, °C, m; chances 0–1.
  *
  * Stations whose daily report doesn't cover the local day (`StationDef.reportEnd`: MeteoSwiss's 06 UTC
@@ -31,7 +32,7 @@ import {
   type MemberSeries,
 } from '../src/lib/ensemble';
 import { nbmDaily } from '../src/lib/benchmarks';
-import { nonNegativePrecip } from '../src/lib/physics';
+import { nonNegativePrecip, physicsAt } from '../src/lib/physics';
 import { blend, dailyCentres, deriveModel, toDaily, type DailyRow, type DerivedHourly } from '../src/lib/forecast';
 import type { StationFile } from '../src/lib/obs';
 import {
@@ -362,7 +363,7 @@ export function buildVerificationRecord(input: RecordInput): VerificationRecord 
 
     const midJson = input.json(midSurfaceUrl(r));
     if (midJson) {
-      const models = parseSurface(midJson, r.models).filter(hasData).map((s) => deriveModel(s, profiles));
+      const models = parseSurface(midJson, r.models, midPt).filter(hasData).map((s) => deriveModel(s, profiles));
       const b = blend(models);
       const ens = loadMembers(input.json, ENSEMBLES.map((e) => ensembleUrl(midPt, e.id, r.tz)), midPt);
       const centres = dailyCentres(models, r.tz);
@@ -388,7 +389,7 @@ export function buildVerificationRecord(input: RecordInput): VerificationRecord 
         continue;
       }
       const pt = pointOf(st);
-      const models = parseSurface(input.json(req.scenario)!, SCENARIO_MODELS).filter(hasData).map((s) => deriveModel(s, profiles));
+      const models = parseSurface(input.json(req.scenario)!, SCENARIO_MODELS, pt).filter(hasData).map((s) => deriveModel(s, profiles));
       const ens = loadMembers(input.json, req.ensembles, pt);
       const repEns = st.reportEnd ? reportEnsemble(ens.time, ens.members, days, st.reportEnd) : undefined;
       points.push({
@@ -465,7 +466,7 @@ export function buildBackfillRecords(input: {
     const models: Record<string, Record<string, LeadFields>> = Object.fromEntries(input.dates.map((d) => [d, {}]));
     const rep: Record<string, ReportFields['models']> = Object.fromEntries(input.dates.map((d) => [d, {}]));
     for (const lead of PREVIOUS_RUN_LEADS) {
-      for (const m of parsePreviousRuns(json, SCENARIO_MODELS, lead).filter(hasData).map((s) => deriveModel(s))) {
+      for (const m of parsePreviousRuns(json, SCENARIO_MODELS, lead, physicsAt(st.lat, st.lon, st.elevation)).filter(hasData).map((s) => deriveModel(s))) {
         const rows = toDaily(m, r.tz);
         const windows = st.reportEnd ? reportModels([m], input.dates, st.reportEnd)[m.model.id] : null;
         input.dates.forEach((d, i) => {

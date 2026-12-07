@@ -9,7 +9,7 @@ import { useAsync } from '../hooks/useAsync';
 import { isNotInSnapshot } from '../lib/cache';
 import { buildClimatology, currentSeason, percentileRank, SEASON_DAYS, seasonDate, seasonIndex, typicalDayFor, type Climatology } from '../lib/climatology';
 import { deriveModel } from '../lib/forecast';
-import { estimateText, estimatesNewSnow, ratioFallback, seasonEstimate } from '../lib/newsnow';
+import { estimateText, estimatesNewSnow, ratioCapFor, ratioFallback, seasonEstimate } from '../lib/newsnow';
 import { loadStation, valueOn, type StationFile, type Variable } from '../lib/obs';
 import { alpha, slotColor, type ChartPalette } from '../lib/palette';
 import { useFmt, type Fmt } from '../lib/prefs';
@@ -293,7 +293,7 @@ function Stats({ clim, last, today, projection, fmt, v, stale, ensError, modelle
 
 /** One line: this season's new snow estimated from SWE, against the station's own past seasons estimated the same way. */
 function SeasonNewSnow({ st, file, today, fmt }: { st: StationDef; file: StationFile; today: string; fmt: Fmt }) {
-  const s = useMemo(() => seasonEstimate(file, today), [file, today]);
+  const s = useMemo(() => seasonEstimate(file, today, ratioCapFor(st)), [file, today, st]);
   if (!s) return null;
   const fallback = ratioFallback(file, s.total);
   const { pastMedian: m, total: t } = s;

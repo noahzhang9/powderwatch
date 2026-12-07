@@ -9,8 +9,8 @@ import { RESORTS, type Resort } from '../src/config/resorts';
 import { STATIONS, VERIFY_POINTS } from '../src/config/stations';
 import type { StationFile } from '../src/lib/obs';
 import { PREVIOUS_RUN_LEADS, previousRunsUrl, type OmResponse, type RunMeta } from '../src/lib/openmeteo';
-import { splitPrecip } from '../src/lib/physics';
-import { SCENARIO_MODELS, metaIdOf, pointOf } from '../src/lib/requests';
+import { physicsAt, splitPrecip } from '../src/lib/physics';
+import { SCENARIO_MODELS, metaIdOf, midBand, pointOf } from '../src/lib/requests';
 import { addDays, localDate, localMidnightUnix } from '../src/lib/time';
 import type { WpcFile } from '../src/lib/wpc';
 import { snowpackRequests } from './snapshot-plan';
@@ -88,6 +88,11 @@ const P_MM = 1;
 const T_C = -5;
 const RH = 90;
 const SNOW_PER_H = splitPrecip(P_MM, T_C, RH).snowCm;
+/** Snow per hour of the canned forcing at a point, with the point's regional correction (the Cascades for Crystal and Stevens). */
+const snowPerH = (p: { lat: number; lon: number; elevation: number }) => {
+  const ph = physicsAt(p.lat, p.lon, p.elevation);
+  return splitPrecip(P_MM, T_C + ph.tOffsetC, RH, ph.slrCap).snowCm;
+};
 /** Hours of data each model/ensemble has, from the start of its response (others: all). */
 const HORIZON_H: Record<string, number> = { ncep_hrrr_conus: 48, gem_hrdps_continental: 48, icon_global: 180 };
 
@@ -164,12 +169,16 @@ describe('verification record', () => {
   });
 
   it('archives the mid band: blend, every model, ensembles', () => {
-    const day = Math.round(24 * SNOW_PER_H * 10) / 10;
+    const midPt = pointOf(midBand(CRYSTAL));
+    const perH = snowPerH(midPt);
+    const day = Math.round(24 * perH * 10) / 10;
     expect(Object.keys(mid.models).sort()).toEqual([...CRYSTAL.models].sort());
     expect(mid.blend!.snow[0]).toBeCloseTo(day, 1);
     expect(mid.blend!.precip).toEqual(Array(RECORD_DAYS).fill(24));
     expect(mid.blend!.rain).toEqual(Array(RECORD_DAYS).fill(0));
-    expect(mid.models.ecmwf_ifs025.tmin[0]).toBe(T_C);
+    const warm = physicsAt(midPt.lat, midPt.lon, midPt.elevation).tOffsetC;
+    expect(warm).toBeGreaterThan(1);
+    expect(mid.models.ecmwf_ifs025.tmin[0]).toBeCloseTo(T_C + warm, 1);
     expect(mid.models.ecmwf_ifs025.slmin![0]).not.toBeNull(); // from the mid pressure profile
     // HRRR's 48 h cover day 1 only; a partly covered day is left out rather than undercounted.
     expect(mid.models.ncep_hrrr_conus.snow).toEqual([day, ...Array(RECORD_DAYS - 1).fill(null)]);
@@ -179,10 +188,11 @@ describe('verification record', () => {
     expect(ens.ensembles).toEqual(ENSEMBLES.map((e) => e.id));
     expect(ens.members).toBe(3 * ENSEMBLES.length);
     expect(ens.snow.p50[0]).toBeCloseTo(day, 1);
-    // ≥ 1, 4, 8, 12 in reached (31.8 cm), 20 in not.
-    expect(ens.pge[0]).toEqual([1, 1, 1, 1, 0]);
+    // Every member has the same day: ≥ 1, 4, 8 in reached (24 cm under the Cascades' 10:1 cap), 12 and 20 in not.
+    expect(day).toBe(24);
+    expect(ens.pge[0]).toEqual([1, 1, 1, 0, 0]);
     expect(ens.win.days).toEqual([3, 7, 10]);
-    expect(ens.win.snow.p50[0]).toBeCloseTo(3 * 24 * SNOW_PER_H, 0);
+    expect(ens.win.snow.p50[0]).toBeCloseTo(3 * 24 * perH, 0);
     expect(mid.blend!.centres![0]).toBe(5); // ECMWF, NOAA, ECCC, DWD, UKMO
   });
 
@@ -204,7 +214,7 @@ describe('verification record', () => {
   it("archives each station's own point where the snapshot has it, and says why it skipped the others", () => {
     expect(morse.lat).toBe(46.9059);
     expect(Object.keys(morse.models)).toEqual(['ecmwf_ifs025', 'gfs_global', 'gem_global', 'icon_global', 'ecmwf_aifs025_single']);
-    expect(morse.models.gfs_global.snow[0]).toBeCloseTo(24 * SNOW_PER_H, 1);
+    expect(morse.models.gfs_global.snow[0]).toBeCloseTo(24 * snowPerH(STATIONS.find((s) => s.id === 'snotel-642')!), 1);
     expect(morse.models.gfs_global.slmax![0]).not.toBeNull();
     expect(morse.ens!.members).toBe(3 * ENSEMBLES.length);
     expect(morse.blend).toBeUndefined();
@@ -294,7 +304,7 @@ describe('backfill records', () => {
     const p = recs[0].points[0];
     expect(p).toMatchObject({ resort: 'stevens', kind: 'station', id: 'snotel-791', tz: STEVENS.tz });
     expect(recs[0].leads).toEqual(PREVIOUS_RUN_LEADS);
-    expect(p.models.gfs_global.snow).toEqual(Array(7).fill(Math.round(24 * SNOW_PER_H * 10) / 10));
+    expect(p.models.gfs_global.snow).toEqual(Array(7).fill(Math.round(24 * snowPerH(STATIONS.find((s) => s.id === 'snotel-791')!) * 10) / 10));
     expect(p.models.icon_global.precip).toEqual([24, 24, 24, 24, 24, 24, null]);
     expect(p.rep).toBeUndefined(); // SNOTEL: the local day is its report window
   });

@@ -41,10 +41,70 @@ export function freshSnowDensity(tC: number): number {
   return Math.min(200, 119.17 + 30 * tC);
 }
 
-/** Snow-to-liquid ratio implied by the fresh-snow density (≈8 at 0 °C, ≈14 at −10 °C). */
-export function snowToLiquidRatio(tC: number): number {
-  return 1000 / freshSnowDensity(tC);
+/**
+ * Snow-to-liquid ratio implied by the fresh-snow density (≈8 at 0 °C, ≈14 at −10 °C), no higher than `cap`
+ * where a region sets one (a floor on fresh-snow density).
+ */
+export function snowToLiquidRatio(tC: number, cap: number | null = null): number {
+  const r = 1000 / freshSnowDensity(tC);
+  return cap == null ? r : Math.min(r, cap);
 }
+
+/**
+ * A region where the physics is corrected against measurements (docs/proposal.md, Phase 4). Forecast
+ * temperatures are warmed by `warmPerKm` °C per km above `warmFromM`, up to `warmToM` (the highest station
+ * the correction was checked at), and the snow-to-liquid ratio is capped at `slrCap`.
+ */
+export interface PhysicsRegion {
+  id: string;
+  name: string;
+  /** Bounding box, degrees: [south, north] and [west, east]. */
+  lat: [number, number];
+  lon: [number, number];
+  warmPerKm: number;
+  warmFromM: number;
+  warmToM: number;
+  slrCap: number;
+}
+
+/**
+ * Washington Cascades. On wet days the forecasts' daily mean ran 0.8–1.7 °C colder than SNOTEL's at 1,600–1,800 m,
+ * where NOAA NBM, which is calibrated, matched SNOTEL; and the Paradise co-op board measured 9.1 cm of snow per
+ * 10 mm of water against the physics' 11.2. Fitted on the 2024–25 and 2025–26 seasons.
+ */
+export const CASCADES: PhysicsRegion = {
+  id: 'cascades', name: 'Washington Cascades', lat: [45.5, 49], lon: [-122.5, -120],
+  warmPerKm: 2.5, warmFromM: 1200, warmToM: 1800, slrCap: 10,
+};
+export const PHYSICS_REGIONS: PhysicsRegion[] = [CASCADES];
+
+/** How the physics applies at one point: the temperature added and the ratio cap. */
+export interface PointPhysics {
+  region: PhysicsRegion | null;
+  /** °C added to every forecast temperature at the point, before anything else uses it. */
+  tOffsetC: number;
+  slrCap: number | null;
+}
+
+export const UNCORRECTED: PointPhysics = { region: null, tOffsetC: 0, slrCap: null };
+
+export function regionAt(lat: number, lon: number): PhysicsRegion | null {
+  return PHYSICS_REGIONS.find((r) => lat >= r.lat[0] && lat <= r.lat[1] && lon >= r.lon[0] && lon <= r.lon[1]) ?? null;
+}
+
+/** The temperature correction a region gives at `elevationM`, °C. */
+export const regionWarming = (r: PhysicsRegion, elevationM: number) =>
+  (r.warmPerKm * Math.max(0, Math.min(elevationM, r.warmToM) - r.warmFromM)) / 1000;
+
+export function physicsAt(lat: number | undefined, lon: number | undefined, elevationM: number | undefined): PointPhysics {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(elevationM)) return UNCORRECTED;
+  const region = regionAt(lat!, lon!);
+  return region ? { region, tOffsetC: regionWarming(region, elevationM!), slrCap: region.slrCap } : UNCORRECTED;
+}
+
+/** A temperature series with a point's correction added. */
+export const correctTemps = (s: readonly (number | null)[], p: PointPhysics): (number | null)[] =>
+  p.tOffsetC === 0 ? s.slice() : s.map((t) => (t == null ? null : t + p.tOffsetC));
 
 export interface PhaseSplit {
   /** Snow water equivalent, mm. */
@@ -55,21 +115,24 @@ export interface PhaseSplit {
   snowCm: number;
 }
 
-/** Split one hour of liquid-equivalent precipitation into snow and rain. */
 /**
  * Hourly precipitation as the physics counts it: below zero (an artefact of some models'
  * de-accumulated output) is none, as in splitPrecip, so no total, blend or day is ever lowered by it.
  */
 export const nonNegativePrecip = (s: readonly (number | null)[]): (number | null)[] => s.map((v) => (v == null ? null : Math.max(0, v)));
 
-export function splitPrecip(precipMm: number, tC: number, rhPct: number): PhaseSplit {
+/**
+ * Split one hour of liquid-equivalent precipitation into snow and rain. `tC` already carries the point's
+ * temperature correction; `slrCap` is its ratio cap (PointPhysics).
+ */
+export function splitPrecip(precipMm: number, tC: number, rhPct: number, slrCap: number | null = null): PhaseSplit {
   if (!(precipMm > 0)) return { snowWaterMm: 0, rainMm: 0, snowCm: 0 };
   const frac = snowFraction(wetBulb(tC, rhPct));
   const snowWaterMm = precipMm * frac;
   return {
     snowWaterMm,
     rainMm: precipMm - snowWaterMm,
-    snowCm: (snowWaterMm * snowToLiquidRatio(tC)) / 10,
+    snowCm: (snowWaterMm * snowToLiquidRatio(tC, slrCap)) / 10,
   };
 }
 
