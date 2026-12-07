@@ -200,6 +200,28 @@ export function parseNbm(d: OmResponse): NbmHourly {
   return { time: h.time as number[], precip: get('precipitation'), snowCm: get('snowfall'), tC: get('temperature_2m'), snowLevel: get('snowfall_height') };
 }
 
+/** NBM fields the verification backfill asks of the Previous Runs API: its own snowfall, precipitation and temperature. */
+const NBM_PREVIOUS_RUN_VARS = ['snowfall', 'precipitation', 'temperature_2m'];
+
+/**
+ * NOAA NBM as forecast 1–7 days before each hour, for local dates `startDate`..`endDate`. Script-only
+ * (scripts/backfill-verification.ts): it scores NBM against the same observations as the blend.
+ */
+export function nbmPreviousRunsUrl(pt: Point, tz: string, startDate: string, endDate: string): string {
+  return `${PREVIOUS_RUNS}?${qs({
+    latitude: pt.lat, longitude: pt.lon, elevation: pt.elevation,
+    hourly: PREVIOUS_RUN_LEADS.flatMap((n) => NBM_PREVIOUS_RUN_VARS.map((v) => previousRunVar(v, n))).join(','), models: NBM.id,
+    start_date: startDate, end_date: endDate, timezone: tz, timeformat: 'unixtime',
+  })}`;
+}
+
+/** One lead offset of an NBM Previous Runs response, as published (no snow level, no physics correction). */
+export function parseNbmPreviousRuns(d: OmResponse, lead: number): NbmHourly {
+  const h = d.hourly;
+  const get = (v: string) => (h[previousRunVar(v, lead)] ?? h[`${previousRunVar(v, lead)}_${NBM.id}`] ?? []) as Series;
+  return { time: h.time as number[], precip: get('precipitation'), snowCm: get('snowfall'), tC: get('temperature_2m'), snowLevel: [] };
+}
+
 export async function fetchNbm(pt: Point, tz: string): Promise<NbmHourly> {
   return parseNbm(await cachedJson<OmResponse>(nbmUrl(pt, tz), FORECAST_TTL, 'low'));
 }

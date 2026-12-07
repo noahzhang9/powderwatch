@@ -132,8 +132,9 @@ forecasts for local days 1–10 at each resort's mid band (blend and each model)
 own point (each snowpack-scenario model), with ensemble quantiles and the "Chance of snow totals"
 chances. Stations whose daily report doesn't cover the local day (`reportEnd` in
 `src/config/stations.ts`: MeteoSwiss's 06 UTC reading, BC's daily medians) also get `rep`, the same
-amounts over the 24 h report window paired with each day (record version 2). `scripts/verification.ts`
-builds it; docs/proposal.md §6 lists every field.
+amounts over the 24 h report window paired with each day. Record version 3 adds NOAA NBM to backfill
+records at the US points, and its amounts come from the physics with the Washington Cascades correction.
+`scripts/verification.ts` builds it; docs/proposal.md §6 lists every field.
 
 - The read-only build job writes it to `.cache/verification/<cycle>.json` (never into `dist/`) and
   uploads it as an artifact.
@@ -141,8 +142,8 @@ builds it; docs/proposal.md §6 lists every field.
   `scripts/validate_verification.py`, re-serialises it and commits it to the **`data/verification`**
   branch as `cycles/YYYY-MM/<cycle>.json`. It creates the branch as an orphan on first use and never
   overwrites a file, so each cycle keeps the record from the first run that carried it. `main` never
-  holds archive data, and the deploy doesn't wait for the archive. The validator accepts version 1
-  records (already archived) and version 2.
+  holds archive data, and the deploy doesn't wait for the archive. The validator accepts versions 1
+  and 2 (already archived) and 3.
 - Read it with `git fetch origin data/verification` and
   `git worktree add ../powderwatch-verification data/verification`.
 
@@ -152,7 +153,9 @@ NOAA co-op boards (`VERIFY_POINTS`): each scenario model's forecast for every pa
 It writes `.cache/verification-backfill/<date>.json` (or `BACKFILL_OUT`), pushes nothing, and refuses to
 run when its estimate exceeds `BACKFILL_MAX_COST` (default 1,500). `--only <ids>` and `--no-coop` pick
 points; leave out the ECCC stations, which report depth only. A point costs 136.5 weighted calls for a
-November–April season, so 16 points cost about 2,180:
+November–April season, so 16 points cost about 2,180. At the US resorts' stations and the co-op boards it
+also reads NOAA NBM's own forecast (`nbm` in the record; 27.3 weighted calls per point and season, about
+270 for the 10 US points; `--no-nbm` skips it), which the report scores against the blend on the same days:
 
 ```bash
 npm run backfill:verification -- --dry-run --from 2025-11-01 --to 2026-04-30   # estimate only

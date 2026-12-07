@@ -8,14 +8,14 @@ import { ENSEMBLES, MODELS, NBM } from '../src/config/models';
 import { RESORTS, type Resort } from '../src/config/resorts';
 import { STATIONS, VERIFY_POINTS } from '../src/config/stations';
 import type { StationFile } from '../src/lib/obs';
-import { PREVIOUS_RUN_LEADS, previousRunsUrl, type OmResponse, type RunMeta } from '../src/lib/openmeteo';
+import { PREVIOUS_RUN_LEADS, nbmPreviousRunsUrl, previousRunsUrl, type OmResponse, type RunMeta } from '../src/lib/openmeteo';
 import { physicsAt, splitPrecip } from '../src/lib/physics';
 import { SCENARIO_MODELS, metaIdOf, midBand, pointOf } from '../src/lib/requests';
 import { addDays, localDate, localMidnightUnix } from '../src/lib/time';
 import type { WpcFile } from '../src/lib/wpc';
 import { snowpackRequests } from './snapshot-plan';
 import {
-  CYCLE_HOURS, CYCLE_MODELS, RECORD_DAYS, RECORD_THRESHOLDS_CM, buildBackfillRecords, buildVerificationRecord, chooseCycle, cycleModels, cycleOf,
+  CYCLE_HOURS, CYCLE_MODELS, RECORD_DAYS, RECORD_THRESHOLDS_CM, RECORD_VERSION, buildBackfillRecords, buildVerificationRecord, chooseCycle, cycleModels, cycleOf,
   firstDay, localTimeUnix, recordFileName, reportWindow,
 } from './verification';
 
@@ -319,6 +319,23 @@ describe('backfill records', () => {
     expect(p.rep!.models.gfs_global.precip).toEqual(Array(7).fill(24));
     expect(p.rep!.models.icon_global.precip).toEqual([24, 24, 24, 24, 24, 24, null]);
     expect(Object.keys(p.rep!.models[SCENARIO_MODELS[0]])).toEqual(['snow', 'precip', 'rain']);
+    expect(p.nbm).toBeUndefined(); // no NBM response given
+  });
+
+  it("archive NOAA NBM's own forecast at US points, by lead and over the report window", () => {
+    const paradise = VERIFY_POINTS.find((p) => p.id === 'ghcn-USC00456898')!;
+    const json = fakePreviousRuns(previousRunsUrl(pointOf(paradise), SCENARIO_MODELS, CRYSTAL.tz, '2026-11-17', '2026-11-19'));
+    // 1 cm/h of NBM snowfall from 1 mm/h at −5 °C: archived as published (10:1 here), not through the physics or its cap.
+    const nbmUrl = nbmPreviousRunsUrl(pointOf(paradise), CRYSTAL.tz, '2026-11-17', '2026-11-19');
+    expect(new URL(nbmUrl).searchParams.get('models')).toBe('ncep_nbm_conus');
+    const nbm = fakePreviousRuns(nbmUrl);
+    for (const k of Object.keys(nbm.hourly)) if (k.startsWith('snowfall')) nbm.hourly[k] = (nbm.hourly.time as number[]).map(() => 1);
+    const [rec] = buildBackfillRecords({ generatedAtS: NOW_S, dates: ['2026-11-17'], stations: [{ resort: CRYSTAL, station: paradise, json, nbm }] });
+    const p = rec.points[0];
+    expect(rec.v).toBe(3);
+    expect(p.nbm).toEqual({ snow: Array(7).fill(24), precip: Array(7).fill(24), tmin: Array(7).fill(T_C), tmax: Array(7).fill(T_C) });
+    expect(p.rep!.nbm).toEqual({ snow: Array(7).fill(24), precip: Array(7).fill(24) });
+    expect(p.models.gfs_global.snow[0]).not.toBe(24 * 1.3); // the models still go through the physics
   });
 });
 
@@ -345,7 +362,7 @@ describe('report windows', () => {
   const fio = rec.points.find((p) => p.id === 'ms-FIO')!;
 
   it("total MeteoSwiss's station over its 06 UTC reading, beside the local days", () => {
-    expect(rec.v).toBe(2);
+    expect(rec.v).toBe(RECORD_VERSION);
     expect(fio.days.slice(0, 2)).toEqual(['2026-11-21', '2026-11-22']);
     expect(fio.models.gfs_global.precip.slice(0, 2)).toEqual([0, 5]);
     expect(fio.rep!.end).toEqual({ tz: 'UTC', hour: 6 });
@@ -455,8 +472,10 @@ describe.skipIf(!python)('validate_verification.py', () => {
   });
 
   it('rejects NaN literals, duplicate keys and unexpected names', () => {
-    expect(run('--check', write(recordFileName(rec), JSON.stringify(rec).replace('"v":2', '"v":NaN'))).status).toBe(1);
-    expect(run('--check', write(recordFileName(rec), JSON.stringify(rec).replace('"v":2', '"v":2,"v":2'))).status).toBe(1);
+    const v = `"v":${RECORD_VERSION}`;
+    expect(JSON.stringify(rec)).toContain(v);
+    expect(run('--check', write(recordFileName(rec), JSON.stringify(rec).replace(v, '"v":NaN'))).status).toBe(1);
+    expect(run('--check', write(recordFileName(rec), JSON.stringify(rec).replace(v, `${v},${v}`))).status).toBe(1);
     expect(run('--check', write('2026-11-20T00Z.json.sh', JSON.stringify(rec))).status).toBe(1);
     expect(run('--check', write('2026-11-20T24Z.json', JSON.stringify(rec))).status).toBe(1);
   });
@@ -471,6 +490,32 @@ describe.skipIf(!python)('validate_verification.py', () => {
     writeFileSync(join(incoming, recordFileName(rec)), JSON.stringify({ ...rec, generatedAt: '2026-11-20T12:20:00Z' }));
     expect(run('--kind', 'cycle', incoming, root).stdout).toContain('exists, kept');
     expect(readFileSync(join(root, 'cycles/2026-11/2026-11-20T00Z.json'), 'utf-8')).toBe(stored);
+  });
+
+  const nbmBackfill = () => {
+    const paradise = VERIFY_POINTS.find((p) => p.id === 'ghcn-USC00456898')!;
+    const json = fakePreviousRuns(previousRunsUrl(pointOf(paradise), SCENARIO_MODELS, CRYSTAL.tz, '2026-11-17', '2026-11-19'));
+    const nbm = fakePreviousRuns(nbmPreviousRunsUrl(pointOf(paradise), CRYSTAL.tz, '2026-11-17', '2026-11-19'));
+    return buildBackfillRecords({ generatedAtS: NOW_S, dates: ['2026-11-17'], stations: [{ resort: CRYSTAL, station: paradise, json, nbm }] })[0];
+  };
+
+  it('accepts NBM in version 3 backfill records, and nowhere older', () => {
+    const r = nbmBackfill();
+    expect(r.points[0].nbm).toBeDefined();
+    expect(r.points[0].rep!.nbm).toBeDefined();
+    expect(run('--check', write(`${r.date}.json`, JSON.stringify(r))).stderr).toBe('');
+    for (const tamper of [
+      (x: Record<string, unknown>) => (x.v = 2),
+      (x: Record<string, unknown>) => ((x.points as { nbm: Record<string, unknown> }[])[0].nbm.rain = Array(7).fill(0)),
+      (x: Record<string, unknown>) => ((x.points as { nbm: { snow: number[] } }[])[0].nbm.snow[0] = 9999),
+      (x: Record<string, unknown>) => ((x.points as { rep: { nbm: Record<string, unknown> } }[])[0].rep.nbm.tmin = Array(7).fill(0)),
+    ]) {
+      const x = JSON.parse(JSON.stringify(r));
+      tamper(x);
+      const res = run('--check', write(`${r.date}.json`, JSON.stringify(x)));
+      expect(res.status).toBe(1);
+      expect(res.stderr).toMatch(/^rejected: /);
+    }
   });
 
   it('accepts backfill records into backfill/YYYY-MM/', () => {

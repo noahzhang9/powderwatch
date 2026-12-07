@@ -21,13 +21,15 @@
  *    < 1 mm), after QC; against precipitation minus rain.
  * A station point's `rep` (report-window totals, record v 2) is used instead of its local-day fields when present.
  * The blend is the family-balanced mean of the archived station models, as forecast.ts weights them.
+ * NOAA NBM (record v 3 backfill `nbm`, US points only) is a benchmark: never in the blend or the model tables, scored
+ * in its own section against the blend on the same pairs.
  *
  * Pure functions are exported (scripts/score-verification.test.ts); I/O happens only in main().
  */
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { MODELS } from '../src/config/models';
+import { MODELS, NBM } from '../src/config/models';
 import { familyWeights, quantile, weightedMean } from '../src/lib/stats';
 import { addDays, daysBetween } from '../src/lib/time';
 
@@ -64,6 +66,9 @@ export interface ForecastDay {
   ens?: { snow: Quant | null; precip: Quant | null; pge: Num[] | null };
   /** Report-window totals (`rep`), where the point has them. */
   repModels?: Record<string, ModelDay>;
+  /** Benchmarks (NOAA NBM) by id: local-day and report-window totals. Never in the blend. */
+  bench?: Record<string, ModelDay>;
+  repBench?: Record<string, ModelDay>;
   repEns?: { snow: Quant | null; precip: Quant | null; pge: Num[] | null };
   /** The record's chance thresholds (cm), which `ens.pge` follows. */
   thresholdsCm: number[];
@@ -240,11 +245,15 @@ export function loadRecords(records: unknown[]): LoadResult {
     const station = p.id as string;
     const thresholdsCm = thresholdsOf(rec);
     const rep = isObj(p.rep) && isObj(p.rep.models) ? p.rep : null;
+    const nbm = isObj(p.nbm) ? { [NBM.id]: p.nbm } : null;
+    const repNbm = rep && isObj(rep.nbm) ? { [NBM.id]: rep.nbm } : null;
     (rec.leads as unknown[]).map(num).forEach((lead, i) => {
       if (lead == null || !Number.isInteger(lead) || lead < 1) return;
       push({
         dataset: 'backfill', station, run: addDays(date, -lead), date, lead, rep: !!rep, models: modelsAt(p.models, i), thresholdsCm,
         ...(rep ? { repModels: modelsAt(rep.models, i) } : {}),
+        ...(nbm ? { bench: modelsAt(nbm, i) } : {}),
+        ...(repNbm ? { repBench: modelsAt(repNbm, i) } : {}),
       });
     });
   }
@@ -338,13 +347,18 @@ export function windowFor(id: string, q: Quantity): 'rep' | 'day' {
   return sourceOf(id) === 'bc' && q === 'precip' ? 'day' : 'rep';
 }
 
-/** The models (and ensemble) a quantity is scored with, and whether they are report-window totals. */
-export function forecastFor(d: ForecastDay, q: Quantity): { models: Record<string, ModelDay>; ens: ForecastDay['ens']; rep: boolean } {
+/**
+ * The models (and ensemble, and benchmarks) a quantity is scored with, and whether they are report-window totals.
+ * A benchmark is scored only over the same window as the models.
+ */
+export function forecastFor(d: ForecastDay, q: Quantity): {
+  models: Record<string, ModelDay>; ens: ForecastDay['ens']; rep: boolean; bench?: Record<string, ModelDay>;
+} {
   if (d.repModels && windowFor(d.station, q) === 'rep') {
     // Without a report-window ensemble, the local-day one (a few hours off) stands in.
-    return { models: d.repModels, ens: d.repEns ?? d.ens, rep: true };
+    return { models: d.repModels, ens: d.repEns ?? d.ens, rep: true, bench: d.repBench };
   }
-  return { models: d.models, ens: d.ens, rep: false };
+  return { models: d.models, ens: d.ens, rep: false, bench: d.bench };
 }
 
 export function forecastValue(q: Quantity, m: ModelDay): Num {
@@ -391,6 +405,8 @@ export interface Pair {
   obs: number;
   /** By model id, plus BLEND and ZERO. */
   fc: Record<string, number>;
+  /** Benchmarks (NOAA NBM) by id, where the record holds them; snow and precipitation only (no rain field). */
+  bench?: Record<string, number>;
 }
 
 export interface EnsPair {
@@ -447,7 +463,15 @@ export function buildPairs(days: ForecastDay[], file: (id: string) => SeriesFile
       if (o == null) continue;
       const fc = forecasts(q, use.models);
       if (fc) {
-        pairs.push({ dataset: d.dataset, quantity: q, station: d.station, run: d.run, date: d.date, lead: d.lead, span: 1, obs: o, fc });
+        const bench: Record<string, number> = {};
+        for (const [id, m] of Object.entries(use.bench ?? {})) {
+          const x = q === 'swe' ? null : forecastValue(q, m);
+          if (x != null) bench[id] = x;
+        }
+        pairs.push({
+          dataset: d.dataset, quantity: q, station: d.station, run: d.run, date: d.date, lead: d.lead, span: 1, obs: o, fc,
+          ...(Object.keys(bench).length ? { bench } : {}),
+        });
         usedRep ||= use.rep;
       }
       if (d.dataset === 'cycles' && use.ens && q !== 'swe') {
@@ -740,7 +764,15 @@ export function orderModels(ids: Iterable<string>): string[] {
   return [...(set.has(BLEND) ? [BLEND] : []), ...cat, ...rest, ...(set.has(ZERO) ? [ZERO] : [])];
 }
 
-const label = (id: string) => (id === BLEND ? 'Blend' : id === ZERO ? 'None (baseline)' : MODELS[id]?.label ?? id);
+const label = (id: string) => (id === BLEND ? 'Blend' : id === ZERO ? 'None (baseline)' : id === NBM.id ? 'NOAA NBM (benchmark)' : MODELS[id]?.label ?? id);
+
+/**
+ * The pairs a benchmark has, each holding only the blend, the benchmark and the zero baseline, so wet pairs
+ * (`isWet`) count days either forecast or the observation reached the threshold.
+ */
+export function benchPairs(pairs: Pair[], id: string): Pair[] {
+  return pairs.flatMap((p) => (p.bench?.[id] == null || p.fc[BLEND] == null ? [] : [{ ...p, fc: { [BLEND]: p.fc[BLEND], [id]: p.bench[id], [ZERO]: 0 } }]));
+}
 const fx = (v: Num | undefined, d = 1) => (v == null || !Number.isFinite(v) ? '–' : v.toFixed(d));
 const pct = (v: Num | undefined) => (v == null || !Number.isFinite(v) ? '–' : `${Math.round(v * 100)}%`);
 const thr = (t: number, unit: string) => `≥ ${Number.isInteger(t) ? t : t.toFixed(1)} ${unit}`;
@@ -937,6 +969,22 @@ export function renderReport(input: ReportInput): string {
 
   // Limits
   const nSnow = sel('snow', 'cycles').length + sel('snow', 'backfill').length;
+  // 8. NOAA NBM against the blend
+  out.push('## 8. NOAA NBM (benchmark) against the blend, on the same pairs', '',
+    'NBM\'s own snowfall and precipitation as published, at the points whose records hold it (the US stations and co-op boards, ' +
+    'record version 3 backfills). Each row set uses only those pairs; wet pairs include days NBM forecast at or above the threshold.', '');
+  let benchRows = 0;
+  for (const q of ['snow', 'precip'] as const) {
+    const { title, unit, wet, big } = QUANTITIES[q];
+    for (const ds of datasets) {
+      const rows = LEAD_GROUPS.flatMap(([g, leads]) => scoreRows(benchPairs(sel(q, ds, leads), NBM.id), q, wet, big, g));
+      if (!rows.length) continue;
+      benchRows += rows.length;
+      out.push(`### ${title} (${unit}), ${ds}`, '', table(scoreHead(q, 'Lead'), rows, 2), '');
+    }
+  }
+  if (!benchRows) out.push('No record holds NBM at a scored point.', '');
+
   out.push('## Limits', '');
   out.push(
     `- **Sample size.** ${pr.pairs.length} daily pairs (${nSnow} for new snow) from ${dates.length ? `${dates[0]} to ${dates.at(-1)}` : 'no dates'}. ` +
@@ -954,6 +1002,7 @@ export function renderReport(input: ReportInput): string {
       'the site\'s mid-band blend also uses regional models, and nothing measures at the mid band.',
     '- **New snow at boards** is measured at four sites outside the US and at NOAA co-op sites where `--coop` files are given; their ' +
       'elevations differ from the resorts\' bands.',
+    '- **NBM is taken at each point\'s coordinates on its 2.5 km grid**; its snowfall is not adjusted to the point\'s elevation.',
     '',
   );
   return out.join('\n');

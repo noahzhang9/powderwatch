@@ -36,7 +36,7 @@ MODEL_ID = re.compile(r'[a-z0-9_]{1,48}')
 TZ = re.compile(r'[A-Za-z_]+(/[A-Za-z_+-]+){0,2}')
 # Report windows may also use a fixed offset (Etc/GMT+8 is PST all year).
 REP_TZ = re.compile(r'UTC|Etc/GMT[+-]\d{1,2}|[A-Za-z_]+(/[A-Za-z_+-]+){0,2}')
-VERSIONS = (1, 2)    # 2 added `rep` (report-window amounts) at station points
+VERSIONS = (1, 2, 3)  # 2 added `rep` (report-window amounts) at station points; 3 added NOAA NBM at US backfill points
 
 DAYS = 10            # cycle records: local days 1-10
 LEADS = 7            # backfill records: previous_day1..7
@@ -154,11 +154,14 @@ def ensemble(obj, n, t, where):
 
 
 REP_FIELDS = ('snow', 'precip', 'rain')
+NBM_LEAD_FIELDS = ('snow', 'precip', 'tmin', 'tmax')
+NBM_REP_FIELDS = ('snow', 'precip')
 
 
-def report(obj, n, t, where, with_ens):
-    """Amounts over a station's report window: per model, and (cycle records) the ensemble's quantiles and chances."""
-    keys(obj, ('end', 'models'), ('ens',) if with_ens else (), where)
+def report(obj, n, t, where, with_ens, with_nbm=False):
+    """Amounts over a station's report window: per model, (cycle records) the ensemble's quantiles and chances,
+    and (version 3 backfill records) NOAA NBM's."""
+    keys(obj, ('end', 'models'), (('ens',) if with_ens else ()) + (('nbm',) if with_nbm else ()), where)
     keys(obj['end'], ('tz', 'hour'), (), f'{where}.end')
     text(obj['end']['tz'], REP_TZ, f'{where}.end.tz')
     h = obj['end']['hour']
@@ -171,6 +174,8 @@ def report(obj, n, t, where, with_ens):
         quantiles(e['snow'], n, 500, f'{where}.ens.snow')
         quantiles(e['precip'], n, 1500, f'{where}.ens.precip')
         chances(e['pge'], n, t, f'{where}.ens.pge')
+    if 'nbm' in obj:
+        fields(obj['nbm'], n, f'{where}.nbm', NBM_REP_FIELDS)
 
 
 WPC_DAYS = 3
@@ -274,14 +279,17 @@ def check_backfill(rec, stem):
     seen = set()
     for i, p in enumerate(rec['points']):
         where = f'points[{i}]'
-        keys(p, ('resort', 'kind', 'id', 'lat', 'lon', 'elev', 'tz', 'models'), ('rep',), where)
+        keys(p, ('resort', 'kind', 'id', 'lat', 'lon', 'elev', 'tz', 'models'), ('rep', 'nbm'), where)
         point_head(p, where)
         need((p['resort'], p['id']) not in seen, f'{where}: duplicate point')
         seen.add((p['resort'], p['id']))
         models(p['models'], LEADS, f'{where}.models', ('snow', 'precip', 'rain', 'tmin', 'tmax'))
+        if 'nbm' in p:
+            need(rec['v'] >= 3, f'{where}: only version 3 records have nbm')
+            fields(p['nbm'], LEADS, f'{where}.nbm', NBM_LEAD_FIELDS)
         if 'rep' in p:
             need(rec['v'] >= 2, f'{where}: only version 2 records have rep')
-            report(p['rep'], LEADS, 0, f'{where}.rep', with_ens=False)
+            report(p['rep'], LEADS, 0, f'{where}.rep', with_ens=False, with_nbm=rec['v'] >= 3)
 
 
 def load(path):

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { NBM } from '../src/config/models';
 import { addDays as addDaysIso } from '../src/lib/time';
 import {
-  BLEND, PACK_MIN_MM, ZERO, brier, buildPairs, categorical, continuous, coverage, forecastFor, isWet, loadRecords, observe, orderModels,
+  BLEND, PACK_MIN_MM, ZERO, benchPairs, brier, buildPairs, categorical, continuous, coverage, forecastFor, isWet, loadRecords, observe, orderModels,
   parseSeriesFile, phase4, quantitiesFor, ratioPhase, reliability, renderReport, rowsFor, stationBlend, windowFor, windowPairs,
   type ForecastDay, type Pair, type SeriesFile,
 } from './score-verification';
@@ -227,6 +228,18 @@ describe('pairs', () => {
     expect(pr.repDays).toEqual({ cycles: 0, backfill: 0 });
   });
 
+  it('keeps NOAA NBM out of the blend, and has no SWE gain for it (no rain field)', () => {
+    const nbm = { snow: [0, 0, 0], precip: [2, 3, 4], tmin: [-5, -5, -5], tmax: [-1, -1, -1] };
+    const rec = { ...backfillRecord('2026-11-07', [{ ...bfPoint('snotel-642', [3, 4, 5], [3, 4, 5]), nbm }]), v: 3 };
+    const swe = buildPairs(loadRecords([rec]).days, get).pairs.filter((p) => p.quantity === 'swe');
+    expect(swe).toHaveLength(3);
+    for (const p of swe) {
+      expect(p.bench).toBeUndefined();
+      expect(p.fc[NBM.id]).toBeUndefined();
+      expect(p.fc[BLEND]).toBe(stationBlend({ [IFS]: p.fc[IFS], [GFS]: p.fc[GFS] }));
+    }
+  });
+
   it('counts QC rejections per station', () => {
     const bad = { 'snotel-642': file('2026-11-07', { sweMm: [87.5, 133], depthCm: [40, 21], tavgC: [-3] }) };
     const r = loadRecords([backfillRecord('2026-11-07', [bfPoint('snotel-642', [1, 1, 1])])]);
@@ -342,7 +355,7 @@ describe('report', () => {
       }),
     };
     const md = renderReport({ loaded, days: loaded.days, file: (id) => obs[id] ?? null, generatedAt: '2026-11-30T00:00Z' });
-    for (const h of ['## 1. Coverage', '## 2. Daily scores by lead', '## 3. Totals', '## 4. Phase 4', '## 5. Ensembles', '## 6. By station', '## Limits']) {
+    for (const h of ['## 1. Coverage', '## 2. Daily scores by lead', '## 3. Totals', '## 4. Phase 4', '## 5. Ensembles', '## 6. By station', '## 8. NOAA NBM', '## Limits']) {
       expect(md).toContain(h);
     }
     expect(md).toContain('### New snow at boards (cm), cycles');
@@ -351,6 +364,31 @@ describe('report', () => {
     expect(md).toContain('Not scored (the files hold depth only): eccc-1101300');
     expect(md).toContain('Mid-band points: 1');
     expect(md).not.toMatch(/NaN|undefined|Infinity/);
+    expect(md).toContain('No record holds NBM at a scored point.');
+  });
+
+  it('scores NOAA NBM against the blend on the pairs that hold it', () => {
+    const nbm = { snow: [0, 0, 0], precip: [12, 12, 12], tmin: [-5, -5, -5], tmax: [-1, -1, -1] };
+    const loaded = loadRecords(['2026-11-07', '2026-11-08'].map((d) => ({
+      ...backfillRecord(d, [{ ...bfPoint('snotel-642', [3, 4, 5]), nbm }, bfPoint('snotel-418', [3, 4, 5])]), v: 3,
+    })));
+    const precipMm = [0, 1, 3, 10, 6, 0, 0];
+    const obs: Record<string, SeriesFile> = {
+      'snotel-642': file('2026-11-05', { precipMm }),
+      'snotel-418': file('2026-11-05', { precipMm }),
+    };
+    const pr = buildPairs(loaded.days, (id) => obs[id] ?? null);
+    const precip = pr.pairs.filter((p) => p.quantity === 'precip');
+    const b = benchPairs(precip, NBM.id);
+    expect(b.length).toBe(precip.filter((p) => p.station === 'snotel-642').length);
+    expect(b.every((p) => Object.keys(p.fc).sort().join() === [BLEND, NBM.id, ZERO].sort().join() && p.fc[NBM.id] === 12)).toBe(true);
+    const md = renderReport({ loaded, days: loaded.days, file: (id) => obs[id] ?? null, generatedAt: '2026-11-30T00:00Z' });
+    const section = md.slice(md.indexOf('## 8. NOAA NBM'), md.indexOf('## Limits'));
+    expect(section).toContain('### Gauge precipitation (mm), backfill');
+    expect(section).toContain('| NOAA NBM (benchmark) |');
+    expect(section).not.toMatch(/ECMWF IFS|GFS \|/);
+    // The model tables don't list NBM.
+    expect(md.slice(0, md.indexOf('## 8. NOAA NBM'))).not.toContain('NOAA NBM');
   });
 });
 

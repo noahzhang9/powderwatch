@@ -19,7 +19,9 @@
  * reading, BC's daily medians, the co-op boards) also get `rep`: each model's snow, precipitation and rain,
  * and the ensemble's quantiles and chances, over the 24 h report window paired with each local day.
  *
- * Version 2 added `rep`; the archive keeps version 1 records as they were written.
+ * Version 2 added `rep`. Version 3 adds NOAA NBM at the US backfill points (`nbm`, and `rep.nbm` over report windows),
+ * and its amounts come from the physics with regional corrections (physics.ts `PHYSICS_REGIONS`, from 2026-12-07). The
+ * archive keeps earlier records as they were written.
  *
  * scripts/validate_verification.py validates and re-serialises these files before they are committed to the
  * `data/verification` branch; keep the two in step (scripts/verification.test.ts runs the validator on a record).
@@ -36,7 +38,8 @@ import { nonNegativePrecip, physicsAt } from '../src/lib/physics';
 import { blend, dailyCentres, deriveModel, toDaily, type DailyRow, type DerivedHourly } from '../src/lib/forecast';
 import type { StationFile } from '../src/lib/obs';
 import {
-  PREVIOUS_RUN_LEADS, ensembleUrl, nbmUrl, parseEnsemble, parseNbm, parsePreviousRuns, parseProfiles, parseSurface, profileUrl, type OmResponse,
+  PREVIOUS_RUN_LEADS, ensembleUrl, nbmUrl, parseEnsemble, parseNbm, parseNbmPreviousRuns, parsePreviousRuns, parseProfiles, parseSurface, profileUrl,
+  type OmResponse,
   type Point, type Profiles, type RunMeta,
 } from '../src/lib/openmeteo';
 import { SCENARIO_MODELS, hasData, metaIdOf, midBand, pointOf } from '../src/lib/requests';
@@ -45,7 +48,7 @@ import { addDays, localDate, localMidnightUnix, localParts } from '../src/lib/ti
 import type { WpcCategory, WpcFile, WpcPeriod } from '../src/lib/wpc';
 import { midSurfaceUrl, servedDates, snowpackRequests } from './snapshot-plan';
 
-export const RECORD_VERSION = 2;
+export const RECORD_VERSION = 3;
 /** Local days 1–10 after the cycle. */
 export const RECORD_DAYS = 10;
 /** The "Chance of snow totals" thresholds in the default (imperial) units, cm. */
@@ -277,7 +280,9 @@ function windowSum(time: number[], s: Series, precip: Series, from: number, to: 
   return covered === Math.round((to - from) / 3600) && seen ? total : null;
 }
 
-function reportModels(models: Pick<DerivedHourly, 'model' | 'time' | 'snowCm' | 'precip' | 'rainMm'>[], days: string[], end: ReportEnd): ReportFields['models'] {
+function reportModels(
+  models: (Pick<DerivedHourly, 'time' | 'snowCm' | 'precip' | 'rainMm'> & { model: { id: string } })[], days: string[], end: ReportEnd,
+): ReportFields['models'] {
   const windows = days.map((d) => reportWindow(d, end));
   return Object.fromEntries(models.map((m) => {
     const col = (s: Series) => windows.map(([a, b]) => r1(windowSum(m.time, s, m.precip, a, b)));
@@ -424,6 +429,8 @@ export const recordFileName = (rec: Pick<VerificationRecord, 'cycle'>) => `${rec
 
 /** Daily values by lead offset (index 0 = forecast 1 day ahead); no snow level (the backfill has no profiles). */
 export type LeadFields = Pick<Fields, 'snow' | 'precip' | 'rain' | 'tmin' | 'tmax'>;
+/** NOAA NBM by lead: its own snowfall, precipitation and temperatures (no rain field). */
+export type NbmLeadFields = Pick<Fields, 'snow' | 'precip' | 'tmin' | 'tmax'>;
 
 /**
  * Backfill record for one valid local date: what each scenario model forecast for that day 1–7 days
@@ -440,8 +447,10 @@ export interface BackfillRecord {
   points: (Omit<PointRecord, 'days' | 'blend' | 'models' | 'ens' | 'kind' | 'rep'> & {
     kind: 'station';
     models: Record<string, LeadFields>;
-    /** By lead, like `models`: the report window paired with `date` (see ReportFields). */
-    rep?: Omit<ReportFields, 'ens'>;
+    /** US points (`officialGuidance` resorts and their co-op boards): NOAA NBM as published, by lead. */
+    nbm?: NbmLeadFields;
+    /** By lead, like `models`: the report window paired with `date` (see ReportFields), and NBM's over it. */
+    rep?: Omit<ReportFields, 'ens'> & { nbm?: { snow: Vals; precip: Vals } };
   })[];
 }
 
@@ -457,14 +466,37 @@ export interface BackfillPoint {
 export function buildBackfillRecords(input: {
   generatedAtS: number;
   dates: string[];
-  stations: { resort: Resort; station: BackfillPoint; json: OmResponse }[];
+  /** `nbm`: the point's NBM Previous Runs response (nbmPreviousRunsUrl), where it has one. */
+  stations: { resort: Resort; station: BackfillPoint; json: OmResponse; nbm?: OmResponse }[];
 }): BackfillRecord[] {
   const byDate = new Map<string, BackfillRecord['points']>(input.dates.map((d) => [d, []]));
   const n = PREVIOUS_RUN_LEADS.length;
   const empty = () => Array(n).fill(null);
-  for (const { resort: r, station: st, json } of input.stations) {
+  for (const { resort: r, station: st, json, nbm: nbmJson } of input.stations) {
     const models: Record<string, Record<string, LeadFields>> = Object.fromEntries(input.dates.map((d) => [d, {}]));
     const rep: Record<string, ReportFields['models']> = Object.fromEntries(input.dates.map((d) => [d, {}]));
+    const nbm: Record<string, NbmLeadFields> = {};
+    const nbmRep: Record<string, { snow: Vals; precip: Vals }> = {};
+    if (nbmJson) {
+      for (const lead of PREVIOUS_RUN_LEADS) {
+        const h = parseNbmPreviousRuns(nbmJson, lead);
+        const precip = nonNegativePrecip(h.precip);
+        const rows = nbmDaily({ ...h, precip }, r.tz);
+        const windows = st.reportEnd
+          ? reportModels([{ model: NBM, time: h.time, snowCm: h.snowCm, precip, rainMm: [] }], input.dates, st.reportEnd)[NBM.id]
+          : null;
+        input.dates.forEach((d, i) => {
+          const f = dailyFields(rows, [d], r.tz, { rain: false, levels: false });
+          const at = (nbm[d] ??= { snow: empty(), precip: empty(), tmin: empty(), tmax: empty() });
+          for (const k of ['snow', 'precip', 'tmin', 'tmax'] as const) at[k][lead - 1] = f[k]![0];
+          if (windows) {
+            const w = (nbmRep[d] ??= { snow: empty(), precip: empty() });
+            w.snow[lead - 1] = windows.snow[i];
+            w.precip[lead - 1] = windows.precip[i];
+          }
+        });
+      }
+    }
     for (const lead of PREVIOUS_RUN_LEADS) {
       for (const m of parsePreviousRuns(json, SCENARIO_MODELS, lead, physicsAt(st.lat, st.lon, st.elevation)).filter(hasData).map((s) => deriveModel(s))) {
         const rows = toDaily(m, r.tz);
@@ -484,9 +516,12 @@ export function buildBackfillRecords(input: {
       const ms = Object.fromEntries(Object.entries(models[d]).filter(([, f]) => f.precip.some((v) => v != null)));
       if (!Object.keys(ms).length) continue;
       const rs = Object.fromEntries(Object.entries(rep[d]).filter(([, f]) => f.precip.some((v) => v != null)));
+      const n = nbm[d]?.precip.some((v) => v != null) ? nbm[d] : undefined;
+      const nr = nbmRep[d]?.precip.some((v) => v != null) ? nbmRep[d] : undefined;
       byDate.get(d)!.push({
         resort: r.id, kind: 'station', id: st.id, lat: st.lat, lon: st.lon, elev: st.elevation, tz: r.tz, models: ms,
-        ...(st.reportEnd && Object.keys(rs).length ? { rep: { end: st.reportEnd, models: rs } } : {}),
+        ...(n ? { nbm: n } : {}),
+        ...(st.reportEnd && Object.keys(rs).length ? { rep: { end: st.reportEnd, models: rs, ...(nr ? { nbm: nr } : {}) } } : {}),
       });
     }
   }
